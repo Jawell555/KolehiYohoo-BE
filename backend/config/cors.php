@@ -30,7 +30,7 @@ return [
     ])),
 
     'allowed_origins_patterns' => [
-        '#^https://.*\.pages\.dev$#',
+        '#^https://.*\.vercel\.app$#',
         '#^https://(.*\.)?kolehiyohoo\.app$#',
     ],
 
