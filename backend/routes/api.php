@@ -11,6 +11,8 @@ use Illuminate\Support\Facades\Route;
 // Public Authentication Routes (Rate limited to 10 requests per minute per IP)
 Route::middleware('throttle:10,1')->group(function () {
     Route::post('/register', [AuthController::class, 'register']);
+    Route::post('/verify-otp', [AuthController::class, 'verifyOtp']);
+    Route::post('/resend-otp', [AuthController::class, 'resendOtp'])->middleware('throttle:2,1,resend_otp');//limit resend otp to 2 per minute per IP
     Route::post('/login', [AuthController::class, 'login']);
     Route::post('/student/login', [AuthController::class, 'loginStudent']);
     Route::post('/institution/login', [AuthController::class, 'loginInstitution']);

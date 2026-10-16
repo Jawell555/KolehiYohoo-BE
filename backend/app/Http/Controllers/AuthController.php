@@ -6,9 +6,12 @@ use App\Models\Institution;
 use App\Models\Role;
 use App\Models\Student;
 use App\Models\User;
+use App\Models\EmailOtp;
+use App\Mail\SendOtpMail;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Mail;
 use Illuminate\Validation\ValidationException;
 
 class AuthController extends Controller
@@ -41,38 +44,149 @@ class AuthController extends Controller
             'school_name' => 'nullable|string|max:255',
         ]);
 
-        return DB::transaction(function () use ($validated) {
-            // Student role is role_id = 1
-            $roleId = 1;
+        // Temporary registration payload - will only be saved into users & students upon OTP verification
+        $payload = [
+            'first_name' => $validated['first_name'],
+            'last_name' => $validated['last_name'],
+            'hash_password' => Hash::make($validated['password']),
+            'role_id' => 1,
+            'address' => $validated['address'] ?? null,
+            'school_name' => $validated['school_name'] ?? null,
+        ];
 
-            $user = User::create([
-                'email' => $validated['email'],
-                'hash_password' => Hash::make($validated['password']),
-                'role_id' => $roleId,
-                'is_active' => true,
-            ]);
+        // Send OTP Email and record payload in email_otps
+        $this->sendOtp($validated['email'], $validated['first_name'], $payload);
 
-            $student = Student::create([
-                'user_id' => $user->id,
-                'first_name' => $validated['first_name'],
-                'last_name' => $validated['last_name'],
-                'address' => $validated['address'] ?? null,
-                'school_name' => $validated['school_name'] ?? null,
-            ]);
+        return response()->json([
+            'message' => 'Account details received! Please check your email for the verification code.',
+            'requires_otp' => true,
+            'email' => $validated['email'],
+        ], 200);
+    }
 
+    public function verifyOtp(Request $request)
+    {
+        $validated = $request->validate([
+            'email' => 'required|email',
+            'otp' => 'required|string|size:6',
+        ]);
+
+        $record = EmailOtp::where('email', $validated['email'])
+            ->where('expires_at', '>', now())
+            ->latest()
+            ->first();
+
+        if (!$record || $record->otp !== $validated['otp']) {
             return response()->json([
-                'message' => 'Student registered successfully',
-                'token' => null,
-                'user' => [
-                    'id' => $user->id,
-                    'email' => $user->email,
-                    'role_id' => $user->role_id,
-                    'role' => 'student',
-                    'name' => "{$student->first_name} {$student->last_name}",
-                    'student' => $student,
-                ],
-            ], 201);
-        });
+                'message' => 'Invalid or expired verification code.',
+            ], 422);
+        }
+
+        // Flow 1: Pending registration in payload (Student signup flow)
+        if (!empty($record->payload)) {
+            $payload = $record->payload;
+
+            // Check if user was registered in the meantime
+            if (User::where('email', $validated['email'])->exists()) {
+                $record->delete();
+                return response()->json([
+                    'message' => 'An account with this email already exists. Please log in.',
+                ], 422);
+            }
+
+            return DB::transaction(function () use ($validated, $payload, $record) {
+                // 1. Create User
+                $user = User::create([
+                    'email' => $validated['email'],
+                    'hash_password' => $payload['hash_password'],
+                    'role_id' => $payload['role_id'] ?? 1,
+                    'is_active' => true,
+                    'email_verified_at' => now(),
+                ]);
+
+                // 2. Create Student profile
+                $student = Student::create([
+                    'user_id' => $user->id,
+                    'first_name' => $payload['first_name'],
+                    'last_name' => $payload['last_name'],
+                    'address' => $payload['address'] ?? null,
+                    'school_name' => $payload['school_name'] ?? null,
+                ]);
+
+                // 3. Delete used OTP record
+                $record->delete();
+
+                $user->load(['role', 'student']);
+                $token = $user->createToken('auth_token')->plainTextToken;
+
+                return response()->json([
+                    'message' => 'Email verified and account created successfully!',
+                    'token' => $token,
+                    'user' => [
+                        'id' => $user->id,
+                        'email' => $user->email,
+                        'email_verified' => true,
+                        'role_id' => $user->role_id,
+                        'role' => $user->role_name,
+                        'name' => $user->display_name,
+                        'student' => $student,
+                    ],
+                ], 201);
+            });
+        }
+
+        // Flow 2: Existing User verifying their email address
+        $user = User::where('email', $validated['email'])->first();
+        if (!$user) {
+            return response()->json([
+                'message' => 'User not found.',
+            ], 404);
+        }
+
+        $user->email_verified_at = now();
+        $user->save();
+        $record->delete();
+
+        $user->load(['role', 'student']);
+        $token = $user->createToken('auth_token')->plainTextToken;
+
+        return response()->json([
+            'message' => 'Email verified successfully!',
+            'token' => $token,
+            'user' => [
+                'id' => $user->id,
+                'email' => $user->email,
+                'email_verified' => true,
+                'role_id' => $user->role_id,
+                'role' => $user->role_name,
+                'name' => $user->display_name,
+                'student' => $user->student,
+            ],
+        ]);
+    }
+
+    public function resendOtp(Request $request)
+    {
+        $validated = $request->validate([
+            'email' => 'required|email',
+        ]);
+
+        $pendingOtp = EmailOtp::where('email', $validated['email'])->latest()->first();
+        $user = User::where('email', $validated['email'])->first();
+
+        if (!$pendingOtp && !$user) {
+            return response()->json([
+                'message' => 'No registration or user found for this email.',
+            ], 404);
+        }
+
+        $firstName = $pendingOtp?->payload['first_name'] ?? $user?->student?->first_name ?? 'Student';
+
+        $this->sendOtp($validated['email'], $firstName, $pendingOtp?->payload);
+
+        return response()->json([
+            'message' => 'A new verification code has been sent to your email.',
+        ]);
     }
 
     /**
@@ -430,5 +544,31 @@ class AuthController extends Controller
         return response()->json([
             'message' => 'Logout successful',
         ]);
+    }
+
+    protected function sendOtp(string $email, string $name = 'Student', ?array $payload = null)
+    {
+        // Generate 6-Digit OTP
+        $otp = str_pad((string) random_int(0, 999999), 6, '0', STR_PAD_LEFT);
+
+        // If payload is not passed (e.g., during resend), keep the existing payload
+        if ($payload === null) {
+            $existing = EmailOtp::where('email', $email)->latest()->first();
+            $payload = $existing?->payload;
+        }
+
+        // Clear old OTP for this email
+        EmailOtp::where('email', $email)->delete();
+
+        // Save new OTP with 10 mins expiry and payload
+        EmailOtp::create([
+            'email' => $email,
+            'otp' => $otp,
+            'payload' => $payload,
+            'expires_at' => now()->addMinutes(10),
+        ]);
+
+        // Send email immediately
+        Mail::to($email)->send(new SendOtpMail($otp, $name));
     }
 }
