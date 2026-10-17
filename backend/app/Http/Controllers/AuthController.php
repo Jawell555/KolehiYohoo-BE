@@ -12,10 +12,97 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Mail;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 
 class AuthController extends Controller
 {
+    public function googleLogin(Request $request){
+        $request->validate([
+            'credential'=>'required|string',
+        ]);
+
+        //Verify Google Token - Google Tokeninfo API
+        $response = Http::get("https://oauth2.googleapis.com/tokeninfo?id_token={$request->credential}");
+
+        if($response -> failed()){
+            return response()->json(['message'=>'Invalid Google Token.'],401);
+        }
+        $payload = $response->json();
+
+        //Verify audience matches client id
+        $expectedClientId = config('services.google.client_id');
+
+        if ($expectedClientId && ($payload['aud'] ?? null) !== $expectedClientId){
+            return response()->json(['message'=>'Token audience mismatch.'],401);
+        }
+
+        $email = $payload['email'] ?? null;
+        $googleId = $payload['sub'] ?? null;
+        $firstName = $payload['given_name'] ?? null;
+        $lastName = $payload['family_name'] ?? null;
+
+        if(!$email || !$googleId){
+            return response()->json(['message'=> 'Incomplete Google Account Info.'],400);
+        }
+
+        return DB::transaction(function() use ($email, $googleId, $firstName, $lastName){
+            //check if user exists
+            $user = User::where('google_id', $googleId)
+            ->orWhere('email', $email)
+            ->first();
+
+            if($user){
+                //If registered user but without google_id
+                if(!$user->google_id){
+                    $user->google_id = $googleId;
+                }
+                // Google Acc Verified
+                if(!$user->email_verified_at){
+                    $user->email_verified_at = now();
+                }
+                $user->save();
+            }
+            else{
+                //New User Registration - Default Student Role
+                $user= User::create([
+                    'google_id'=>$googleId,
+                    'email'=>$email,
+                    'hash_password'=>Hash::make(Str::random(32)),  //Random password
+                    'role_id'=>1,
+                    'is_active'=>true,
+                    'email_verified_at'=>now(),
+                ]);
+
+                //Create Default Student Profile
+                Student::create([
+                    'user_id'=>$user->id,
+                    'first_name'=>$firstName,
+                    'last_name'=>$lastName,
+                ]);
+            }
+
+            $user->load(['role','student','institution', 'admin']);
+            $token = $user->createToken('auth_token')->plainTextToken;
+
+            return response()->json([
+                'message'=>'Google sign-in successful',
+                'token'=> $token,
+                'user'=>[
+                    'id'=>$user->id,
+                    'email'=>$user->email,
+                    'email_verified'=>true,
+                    'role_id'=>$user->role_id,
+                    'role'=>$user->role_name,
+                    'name'=>$user->display_name,
+                    'student'=>$user->student,
+                ],
+            ]);
+
+        });
+    }
+
     /**
      * Register a new user (Student or Institution).
      */

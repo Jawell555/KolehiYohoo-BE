@@ -14,6 +14,7 @@ Route::middleware('throttle:10,1')->group(function () {
     Route::post('/verify-otp', [AuthController::class, 'verifyOtp']);
     Route::post('/resend-otp', [AuthController::class, 'resendOtp'])->middleware('throttle:2,1,resend_otp');//limit resend otp to 2 per minute per IP
     Route::post('/login', [AuthController::class, 'login']);
+    Route::post('/auth/google',[AuthController::class, 'googleLogin']);
     Route::post('/student/login', [AuthController::class, 'loginStudent']);
     Route::post('/institution/login', [AuthController::class, 'loginInstitution']);
     Route::post('/admin/login', [AuthController::class, 'loginAdmin']);
