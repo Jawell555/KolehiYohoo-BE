@@ -40,66 +40,77 @@ class AuthController extends Controller
 
         $email = $payload['email'] ?? null;
         $googleId = $payload['sub'] ?? null;
-        $firstName = $payload['given_name'] ?? null;
-        $lastName = $payload['family_name'] ?? null;
+        $fullName = trim($payload['name'] ?? 'Google User');
+        $givenName = trim($payload['given_name'] ?? '');
+        $familyName = trim($payload['family_name'] ?? '');
 
-        if(!$email || !$googleId){
-            return response()->json(['message'=> 'Incomplete Google Account Info.'],400);
+        if (!empty($givenName) && !empty($familyName)) {
+            $firstName = $givenName;
+            $lastName = $familyName;
+        } else {
+            $parts = explode(' ', $fullName, 2);
+            $firstName = $parts[0] ?: 'Google';
+            $lastName = !empty($parts[1]) ? trim($parts[1]) : 'User';
         }
 
-        return DB::transaction(function() use ($email, $googleId, $firstName, $lastName){
-            //check if user exists
-            $user = User::where('google_id', $googleId)
-            ->orWhere('email', $email)
-            ->first();
+        if (!$email || !$googleId) {
+            return response()->json(['message' => 'Incomplete Google Account Info.'], 400);
+        }
 
-            if($user){
-                //If registered user but without google_id
-                if(!$user->google_id){
+        return DB::transaction(function () use ($email, $googleId, $firstName, $lastName) {
+            // Check if user exists
+            $user = User::where('google_id', $googleId)
+                ->orWhere('email', $email)
+                ->first();
+
+            if ($user) {
+                // If registered user but without google_id
+                if (!$user->google_id) {
                     $user->google_id = $googleId;
                 }
-                // Google Acc Verified
-                if(!$user->email_verified_at){
+                // Google accounts are verified
+                if (!$user->email_verified_at) {
                     $user->email_verified_at = now();
                 }
                 $user->save();
-            }
-            else{
-                //New User Registration - Default Student Role
-                $user= User::create([
-                    'google_id'=>$googleId,
-                    'email'=>$email,
-                    'hash_password'=>Hash::make(Str::random(32)),  //Random password
-                    'role_id'=>1,
-                    'is_active'=>true,
-                    'email_verified_at'=>now(),
+            } else {
+                // New User Registration - Default Student Role
+                $user = User::create([
+                    'google_id' => $googleId,
+                    'email' => $email,
+                    'hash_password' => Hash::make(Str::random(32)), // Random secure password
+                    'role_id' => 1,
+                    'is_active' => true,
+                    'email_verified_at' => now(),
                 ]);
 
-                //Create Default Student Profile
+                // Create Default Student Profile
                 Student::create([
-                    'user_id'=>$user->id,
-                    'first_name'=>$firstName,
-                    'last_name'=>$lastName,
+                    'user_id' => $user->id,
+                    'first_name' => $firstName,
+                    'last_name' => $lastName,
                 ]);
             }
 
-            $user->load(['role','student','institution', 'admin']);
+            $user->load(['role', 'student', 'institution', 'admin']);
             $token = $user->createToken('auth_token')->plainTextToken;
 
             return response()->json([
-                'message'=>'Google sign-in successful',
-                'token'=> $token,
-                'user'=>[
-                    'id'=>$user->id,
-                    'email'=>$user->email,
-                    'email_verified'=>true,
-                    'role_id'=>$user->role_id,
-                    'role'=>$user->role_name,
-                    'name'=>$user->display_name,
-                    'student'=>$user->student,
+                'message' => 'Google sign-in successful',
+                'token' => $token,
+                'user' => [
+                    'id' => $user->id,
+                    'email' => $user->email,
+                    'email_verified' => true,
+                    'phone' => $user->student?->contact_no ?? $user->institution?->contact_no,
+                    'role_id' => $user->role_id,
+                    'role' => $user->role_name,
+                    'name' => $user->display_name,
+                    'student' => $user->student,
+                    'institution' => $user->institution,
+                    'admin' => $user->admin,
                 ],
             ]);
-
         });
     }
 
