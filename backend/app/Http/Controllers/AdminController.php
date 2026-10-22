@@ -211,9 +211,11 @@ class AdminController extends Controller
             return response()->json(['message' => 'Document file does not exist on storage.'], 404);
         }
 
+        $mime = mime_content_type($path) ?: 'application/octet-stream';
+
         return response()->file($path, [
-            'Content-Type' => 'application/pdf',
-            'Content-Disposition' => 'inline; filename="' . ($institution->document_original_name ?: 'proof_document.pdf') . '"',
+            'Content-Type' => $mime,
+            'Content-Disposition' => 'inline; filename="' . ($institution->document_original_name ?: basename($path)) . '"',
         ]);
     }
 
@@ -233,9 +235,11 @@ class AdminController extends Controller
             return response()->json(['message' => 'Appeal document file does not exist on storage.'], 404);
         }
 
+        $mime = mime_content_type($path) ?: 'application/octet-stream';
+
         return response()->file($path, [
-            'Content-Type' => 'application/pdf',
-            'Content-Disposition' => 'inline; filename="' . ($appeal->document_original_name ?: 'appeal_document.pdf') . '"',
+            'Content-Type' => $mime,
+            'Content-Disposition' => 'inline; filename="' . ($appeal->document_original_name ?: basename($path)) . '"',
         ]);
     }
 
