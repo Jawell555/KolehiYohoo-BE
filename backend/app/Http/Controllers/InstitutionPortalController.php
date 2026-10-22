@@ -3,8 +3,10 @@
 namespace App\Http\Controllers;
 
 use App\Models\Course;
+use App\Models\InstitutionAppeal;
 use App\Models\University;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 
 class InstitutionPortalController extends Controller
 {
@@ -13,7 +15,12 @@ class InstitutionPortalController extends Controller
         $institution = $request->user()->institution;
 
         if(!$institution || !$institution->is_approved){
-            return response()->json(['message'=>'Approved institution account required.'], 403);
+            return response()->json([
+                'message' => 'Approved institution account required.',
+                'status' => $institution?->status ?? 'pending',
+                'rejection_reason' => $institution?->rejection_reason,
+                'institution' => $institution,
+            ], 403);
         }
         $university  = University::with('courses.category')
         ->where('institution_id', $institution->institution_id)
@@ -98,5 +105,105 @@ class InstitutionPortalController extends Controller
         ]);
     }
 
+    /**
+     * Get verification and application status for the current institution account.
+     */
+    public function verificationStatus(Request $request)
+    {
+        $institution = $request->user()->institution;
+        if (!$institution) {
+            return response()->json(['message' => 'No institution record linked to this account.'], 404);
+        }
 
+        $institution->load('appeals');
+
+        return response()->json([
+            'institution' => $institution,
+            'status' => $institution->status,
+            'is_approved' => $institution->is_approved,
+            'rejection_reason' => $institution->rejection_reason,
+            'rejected_at' => $institution->rejected_at,
+            'appeal_notes' => $institution->appeal_notes,
+            'appealed_at' => $institution->appealed_at,
+            'document_url' => $institution->document_url,
+            'appeal_document_url' => $institution->appeal_document_url,
+            'appeals' => $institution->appeals,
+        ]);
+    }
+
+    /**
+     * Submit an appeal request with a new supporting document.
+     */
+    public function submitAppeal(Request $request)
+    {
+        $institution = $request->user()->institution;
+        if (!$institution) {
+            return response()->json(['message' => 'No institution profile found for this user.'], 404);
+        }
+
+        if ($institution->is_approved) {
+            return response()->json(['message' => 'Your institution is already approved.'], 400);
+        }
+
+        if ($institution->status !== 'rejected') {
+            return response()->json([
+                'message' => 'Only rejected applications can submit an appeal request.',
+                'current_status' => $institution->status,
+            ], 400);
+        }
+
+        $request->validate([
+            'appeal_reason' => 'required_without:reason|nullable|string|min:5|max:2000',
+            'reason' => 'nullable|string|min:5|max:2000',
+            'document' => 'required_without_all:appeal_document,proof_document,file|file|mimes:pdf|max:10240',
+            'appeal_document' => 'nullable|file|mimes:pdf|max:10240',
+            'proof_document' => 'nullable|file|mimes:pdf|max:10240',
+            'file' => 'nullable|file|mimes:pdf|max:10240',
+        ], [
+            'document.required_without_all' => 'An updated PDF document is required for the appeal request.',
+            'document.mimes' => 'The appeal document must be a PDF file.',
+            'document.max' => 'The appeal document may not exceed 10MB in size.',
+            'appeal_document.mimes' => 'The appeal document must be a PDF file.',
+            'appeal_document.max' => 'The appeal document may not exceed 10MB in size.',
+            'proof_document.mimes' => 'The appeal document must be a PDF file.',
+            'proof_document.max' => 'The appeal document may not exceed 10MB in size.',
+            'file.mimes' => 'The appeal document must be a PDF file.',
+            'file.max' => 'The appeal document may not exceed 10MB in size.',
+            'appeal_reason.required_without' => 'Please provide a reason or explanation for your appeal.',
+        ]);
+
+        $file = $request->file('document')
+            ?? $request->file('appeal_document')
+            ?? $request->file('proof_document')
+            ?? $request->file('file');
+
+        if (!$file) {
+            return response()->json(['message' => 'A valid PDF document is required.'], 422);
+        }
+
+        $appealReason = $request->input('appeal_reason') ?? $request->input('reason');
+        $originalName = $file->getClientOriginalName();
+        $path = $file->store('institution_appeals', 'public');
+
+        return DB::transaction(function () use ($institution, $appealReason, $path, $originalName) {
+            $institution->update([
+                'status' => 'appealed',
+                'is_approved' => false,
+            ]);
+
+            $appeal = InstitutionAppeal::create([
+                'institution_id' => $institution->institution_id,
+                'appeal_reason' => $appealReason,
+                'document_path' => $path,
+                'document_original_name' => $originalName,
+                'status' => 'pending',
+            ]);
+
+            return response()->json([
+                'message' => 'Appeal request submitted successfully. Our administration team will review your newly attached document.',
+                'institution' => $institution->fresh(['appeals']),
+                'appeal' => $appeal,
+            ], 200);
+        });
+    }
 }
