@@ -53,9 +53,12 @@ class InstitutionPortalController extends Controller
             'abbreviation' => 'nullable|string|max:50',
             'institution_type' => 'nullable|string|max:100',
             'graduate_programs' => 'nullable|string',
+            'latitude'=> 'nullable|numeric|between:-90,90',
+            'longitude' => 'nullable|numeric|between:-180,180',
         ]);
 
-        $university->update(array_filter($validated, fn($v) => !is_null($v)));
+        //Updating Automatically Triggers Updated_at Timestamp
+        $university->update($validated);
 
         return response()->json([
             'message'=>'School profile updated successfully.',

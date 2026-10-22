@@ -175,13 +175,15 @@ class AdminController extends Controller
             'address' => 'nullable|string|max:500',
             'website' => 'nullable|string|max:255',
             'graduate_programs' => 'nullable|string|max:2000',
+            'latitude' => 'nullable|numeric|between:-90,90',
+            'longitude' => 'nullable|numeric|between:-180,180',
         ]);
 
         $university->update($validated);
 
         return response()->json([
             'message' => 'University details updated successfully.',
-            'data' => $university->toApiArray(),
+            'data' => $university->fresh('courses.category')->toApiArray(),
         ]);
     }
 }
