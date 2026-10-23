@@ -57,7 +57,9 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::middleware('role:institution')->prefix('institution')->group(function(){
         Route::get('/verification-status', [InstitutionPortalController::class, 'verificationStatus']);
         Route::post('/appeal', [InstitutionPortalController::class, 'submitAppeal']);
-        Route::get('/my-school', [InstitutionPortalController::class,'mySchool']);
+        Route::get('/my-schools', [InstitutionPortalController::class,'mySchools']);
+        Route::delete('/my-schools/{id}', [InstitutionPortalController::class,'deleteUniversity'])
+            ->whereNumber('id');
         Route::put('/my-school', [InstitutionPortalController::class,'updateSchool']);
         Route::post('/my-school/courses',[InstitutionPortalController::class,'addCourse']);
         Route::delete('/my-school/courses/{courseId}',[InstitutionPortalController::class,'removeCourse'])->whereNumber('courseId');
@@ -65,4 +67,3 @@ Route::middleware('auth:sanctum')->group(function () {
     });
 
 });
-

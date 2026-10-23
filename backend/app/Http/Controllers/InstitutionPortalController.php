@@ -11,29 +11,50 @@ use Illuminate\Support\Facades\DB;
 class InstitutionPortalController extends Controller
 {
     //Get university profile that belongs to the authenticated institution.
-    public function mySchool(Request $request){
+
+
+    public function mySchools(Request $request)
+    {
         $institution = $request->user()->institution;
 
-        if(!$institution || !$institution->is_approved){
-            return response()->json([
-                'message' => 'Approved institution account required.',
-                'status' => $institution?->status ?? 'pending',
-                'rejection_reason' => $institution?->rejection_reason,
-                'institution' => $institution,
-            ], 403);
+        if (!$institution || !$institution->is_approved) {
+            return response()->json(['message' => 'Approved institution account required.'], 403);
         }
-        $university  = University::with('courses.category')
-        ->where('institution_id', $institution->institution_id)
-        ->first();
 
-        if(!$university){
-            return response()->json(['message'=>'No university record linked to this institution yet.',
-            'university'=>null]);
-        }
+        $universities = University::with('courses.category')
+            ->where('institution_id', $institution->institution_id)
+            ->latest('university_id')
+            ->get()
+            ->map(fn (University $university) => $university->toApiArray())
+            ->values();
 
         return response()->json([
             'institution' => $institution,
-            'university'  => $university->toApiArray(),
+            'universities' => $universities,
+        ]);
+    }
+
+    public function deleteUniversity(Request $request, int $id)
+    {
+        $institution = $request->user()->institution;
+
+        if (!$institution || !$institution->is_approved) {
+            return response()->json(['message' => 'Approved institution account required.'], 403);
+        }
+
+        $university = University::where('institution_id', $institution->institution_id)
+            ->find($id);
+
+        if (!$university) {
+            return response()->json(['message' => 'University not found.'], 404);
+        }
+
+        $university->courses()->detach();
+        $university->delete();
+
+        return response()->json([
+            'message' => 'University deleted successfully.',
+            'university_id' => $id,
         ]);
     }
 
@@ -76,11 +97,14 @@ class InstitutionPortalController extends Controller
     //Add a course to this university's offerings.
     public function addCourse(Request $request){
         $institution = $request->user()->institution;
-        $university = University::where('institution_id', $institution->institution_id)->firstOrFail();
-
         $validated = $request->validate([
             'course_id'=>'required|integer|exists:courses,course_id',
+            'university_id'=>'nullable|integer',
         ]);
+
+        $university = University::where('institution_id', $institution->institution_id)
+            ->when($validated['university_id'] ?? null, fn ($query, $id) => $query->where('university_id', $id))
+            ->firstOrFail();
 
         //No duplicate
         $university->courses()->syncWithoutDetaching([$validated['course_id']]);
@@ -199,6 +223,10 @@ class InstitutionPortalController extends Controller
                 'status' => 'pending',
             ]);
 
+            if (!empty($validated['course_ids'])) {
+                $university->courses()->sync($validated['course_ids']);
+            }
+
             return response()->json([
                 'message' => 'Appeal request submitted successfully. Our administration team will review your newly attached document.',
                 'institution' => $institution->fresh(['appeals']),
@@ -237,6 +265,8 @@ class InstitutionPortalController extends Controller
         'graduate_programs' => 'nullable|string',
         'latitude'          => 'nullable|numeric|between:-90,90',
         'longitude'         => 'nullable|numeric|between:-180,180',
+        'course_ids'        => 'nullable|array',
+        'course_ids.*'      => 'integer|exists:courses,course_id',
         ]);
 
         //Prevent duplicate campus names under the same institution
@@ -270,7 +300,7 @@ class InstitutionPortalController extends Controller
 
         return response()->json([
         'message' => 'University request submitted successfully. Our administration team will review it.',
-        'university' => $university->fresh()->toApiArray(),
+        'university' => $university->fresh('courses.category')->toApiArray(),
         ], 201);
     }
 }
