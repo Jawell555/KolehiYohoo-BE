@@ -22,7 +22,7 @@ class AdminController extends Controller
     public function stats()
     {
         return response()->json([
-            'total_schools' => University::count(),
+            'total_schools' => University::where('is_approved', true)->count(),
             'total_courses' => Course::count(),
             'pending_requests' => Institution::where('is_approved', false)
                 ->whereIn('status', ['pending', 'appealed'])
@@ -30,6 +30,7 @@ class AdminController extends Controller
             'pending_registrations' => Institution::where('status', 'pending')->count(),
             'pending_appeals' => Institution::where('status', 'appealed')->count(),
             'rejected_requests' => Institution::where('status', 'rejected')->count(),
+            'pending_universities' => University::where('is_approved', false)->where('status', 'pending')->count(),
         ]);
     }
 
@@ -271,4 +272,64 @@ class AdminController extends Controller
             'data' => $university->fresh('courses.category')->toApiArray(),
         ]);
     }
+
+    //List all universities pending approval
+    public function pendingUniversities(){
+        $pending= University::with('institution.user:id,email')
+        ->where('is_approved', false)
+        ->where('status', 'pending')
+        ->orderBy('university_id', 'desc')
+        ->get();
+
+        return response()->json(['data' => $pending]);
+    }
+
+    //Approve pending univ
+
+    public function approvePendingUniversity(int $id){
+        $university = University::find($id);
+        if( !$university){
+            return response()->json(['message' => 'University not found.'],404);
+        }
+
+        if($university->is_approved){
+            return response()->json(['message'=>'University is already approved.'],400);
+        }
+
+        $university->update([
+            'is_approved' => true,
+            'status'=>'approved',
+            'rejection_reason'=>null,
+        ]);
+
+        return response()->json(['message'=>"University '{$university->name}' has been approved successfully.",
+        'university'=> $university->fresh('courses.category')->toApiArray(),
+    ]);
+
+    }
+
+    //Reject Pending Univ Request
+
+    public function rejectPendingUniversity(Request $request, int $id){
+        $university = University::find($id);
+
+        if (!$university) {
+        return response()->json(['message' => 'University not found.'], 404);
+        }
+
+        $reason = $request->input('reason','University information could not be verified.');
+
+        $university->update([
+            'is_approved' => false,
+            'status' => 'rejected',
+            'rejection_reason' => $reason,
+        ]);
+
+        return response()->json([
+            'message' => "University '{$university->name}' has been rejected.",
+            'university' => $university->toApiArray(),
+        ]);
+    }
+
+
 }

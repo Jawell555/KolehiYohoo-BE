@@ -206,4 +206,71 @@ class InstitutionPortalController extends Controller
             ], 200);
         });
     }
+
+    //submit a request to Add a University for the institution user
+
+    public function requestAddUniversity(Request $request){
+        $institution = $request->user()->institution;
+        if(!$institution || !$institution->is_approved){
+            return response()->json(['message'=>'Approved institution account required.'],403);
+        }
+
+        //check pending university
+        $pendingCount = University::where('institution_id',$institution->institution_id)
+        ->where('status', 'pending')
+        ->count();
+
+        if($pendingCount>=3){
+            return response()->json([
+                'message'=>'You already have 3 university requests pending review. Please wait for admin approval before submitting another.',
+            ],409);
+        }
+
+
+
+        $validated = $request->validate([
+        'name'              => 'required|string|max:255',
+        'abbreviation'      => 'nullable|string|max:50',
+        'institution_type'  => 'required|string|max:100',
+        'address'           => 'nullable|string|max:500',
+        'website'           => 'nullable|string|max:255',
+        'graduate_programs' => 'nullable|string',
+        'latitude'          => 'nullable|numeric|between:-90,90',
+        'longitude'         => 'nullable|numeric|between:-180,180',
+        ]);
+
+        //Prevent duplicate campus names under the same institution
+
+        $duplicateName = University::where('institution_id', $institution->institution_id)
+            ->where('name', 'ILIKE', $validated['name'])
+            ->whereIn('status', ['pending', 'approved'])
+            ->exists();
+
+        if($duplicateName){
+            return response()->json([
+                'message'=>'A university or campus with this name already exists for your institution.',
+            ], 409);
+        }
+
+        $university = University::create([
+        'institution_id'    => $institution->institution_id,
+        'name'              => $validated['name'],
+        'abbreviation'      => $validated['abbreviation'] ?? $validated['name'],
+        'institution_type'  => $validated['institution_type'],
+        'address'           => $validated['address'] ?? null,
+        'website'           => $validated['website'] ?? null,
+        'graduate_programs' => $validated['graduate_programs'] ?? null,
+        'latitude'          => $validated['latitude'] ?? null,
+        'longitude'         => $validated['longitude'] ?? null,
+        'is_approved'       => false,
+        'status'            => 'pending',
+        'rejection_reason'  => null,
+        'updated_by'        => $request->user()->id,
+        ]);
+
+        return response()->json([
+        'message' => 'University request submitted successfully. Our administration team will review it.',
+        'university' => $university->fresh()->toApiArray(),
+        ], 201);
+    }
 }
