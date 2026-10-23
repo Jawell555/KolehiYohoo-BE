@@ -18,6 +18,7 @@ Route::middleware('throttle:10,1')->group(function () {
     Route::post('/student/login', [AuthController::class, 'loginStudent']);
     Route::post('/institution/login', [AuthController::class, 'loginInstitution']);
     Route::post('/admin/login', [AuthController::class, 'loginAdmin']);
+    Route::post('/institutions/appeal', [AuthController::class, 'submitAppeal']);
 });
 
 // Public School Directory Routes
@@ -44,11 +45,15 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::get('/pending-institutions', [AdminController::class, 'pendingInstitutions']);
         Route::patch('/institutions/{id}/approve', [AdminController::class, 'approveInstitution'])->whereNumber('id');
         Route::delete('/institutions/{id}/reject', [AdminController::class, 'rejectInstitution'])->whereNumber('id');
+        Route::get('/institutions/{id}/document', [AdminController::class, 'viewDocument'])->whereNumber('id');
+        Route::get('/institutions/{id}/appeal-document', [AdminController::class, 'viewAppealDocument'])->whereNumber('id');
         Route::put('/universities/{id}', [AdminController::class, 'updateUniversity'])->whereNumber('id');
     });
 
     //Institution Portal Routes
     Route::middleware('role:institution')->prefix('institution')->group(function(){
+        Route::get('/verification-status', [InstitutionPortalController::class, 'verificationStatus']);
+        Route::post('/appeal', [InstitutionPortalController::class, 'submitAppeal']);
         Route::get('/my-school', [InstitutionPortalController::class,'mySchool']);
         Route::put('/my-school', [InstitutionPortalController::class,'updateSchool']);
         Route::post('/my-school/courses',[InstitutionPortalController::class,'addCourse']);

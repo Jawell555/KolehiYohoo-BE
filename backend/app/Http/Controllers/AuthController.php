@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Models\Institution;
+use App\Models\InstitutionAppeal;
 use App\Models\Role;
 use App\Models\Student;
 use App\Models\User;
@@ -40,66 +41,77 @@ class AuthController extends Controller
 
         $email = $payload['email'] ?? null;
         $googleId = $payload['sub'] ?? null;
-        $firstName = $payload['given_name'] ?? null;
-        $lastName = $payload['family_name'] ?? null;
+        $fullName = trim($payload['name'] ?? 'Google User');
+        $givenName = trim($payload['given_name'] ?? '');
+        $familyName = trim($payload['family_name'] ?? '');
 
-        if(!$email || !$googleId){
-            return response()->json(['message'=> 'Incomplete Google Account Info.'],400);
+        if (!empty($givenName) && !empty($familyName)) {
+            $firstName = $givenName;
+            $lastName = $familyName;
+        } else {
+            $parts = explode(' ', $fullName, 2);
+            $firstName = $parts[0] ?: 'Google';
+            $lastName = !empty($parts[1]) ? trim($parts[1]) : 'User';
         }
 
-        return DB::transaction(function() use ($email, $googleId, $firstName, $lastName){
-            //check if user exists
-            $user = User::where('google_id', $googleId)
-            ->orWhere('email', $email)
-            ->first();
+        if (!$email || !$googleId) {
+            return response()->json(['message' => 'Incomplete Google Account Info.'], 400);
+        }
 
-            if($user){
-                //If registered user but without google_id
-                if(!$user->google_id){
+        return DB::transaction(function () use ($email, $googleId, $firstName, $lastName) {
+            // Check if user exists
+            $user = User::where('google_id', $googleId)
+                ->orWhere('email', $email)
+                ->first();
+
+            if ($user) {
+                // If registered user but without google_id
+                if (!$user->google_id) {
                     $user->google_id = $googleId;
                 }
-                // Google Acc Verified
-                if(!$user->email_verified_at){
+                // Google accounts are verified
+                if (!$user->email_verified_at) {
                     $user->email_verified_at = now();
                 }
                 $user->save();
-            }
-            else{
-                //New User Registration - Default Student Role
-                $user= User::create([
-                    'google_id'=>$googleId,
-                    'email'=>$email,
-                    'hash_password'=>Hash::make(Str::random(32)),  //Random password
-                    'role_id'=>1,
-                    'is_active'=>true,
-                    'email_verified_at'=>now(),
+            } else {
+                // New User Registration - Default Student Role
+                $user = User::create([
+                    'google_id' => $googleId,
+                    'email' => $email,
+                    'hash_password' => Hash::make(Str::random(32)), // Random secure password
+                    'role_id' => 1,
+                    'is_active' => true,
+                    'email_verified_at' => now(),
                 ]);
 
-                //Create Default Student Profile
+                // Create Default Student Profile
                 Student::create([
-                    'user_id'=>$user->id,
-                    'first_name'=>$firstName,
-                    'last_name'=>$lastName,
+                    'user_id' => $user->id,
+                    'first_name' => $firstName,
+                    'last_name' => $lastName,
                 ]);
             }
 
-            $user->load(['role','student','institution', 'admin']);
+            $user->load(['role', 'student', 'institution', 'admin']);
             $token = $user->createToken('auth_token')->plainTextToken;
 
             return response()->json([
-                'message'=>'Google sign-in successful',
-                'token'=> $token,
-                'user'=>[
-                    'id'=>$user->id,
-                    'email'=>$user->email,
-                    'email_verified'=>true,
-                    'role_id'=>$user->role_id,
-                    'role'=>$user->role_name,
-                    'name'=>$user->display_name,
-                    'student'=>$user->student,
+                'message' => 'Google sign-in successful',
+                'token' => $token,
+                'user' => [
+                    'id' => $user->id,
+                    'email' => $user->email,
+                    'email_verified' => true,
+                    'phone' => $user->student?->contact_no ?? $user->institution?->contact_no,
+                    'role_id' => $user->role_id,
+                    'role' => $user->role_name,
+                    'name' => $user->display_name,
+                    'student' => $user->student,
+                    'institution' => $user->institution,
+                    'admin' => $user->admin,
                 ],
             ]);
-
         });
     }
 
@@ -293,7 +305,35 @@ class AuthController extends Controller
             'contact_no' => 'nullable|string|max:50',
             'address' => 'nullable|string|max:500',
             'notes' => 'nullable|string|max:500',
+            'document' => 'required_without_all:proof_document,proof_file,file|file|mimes:pdf,png,jpg,jpeg|max:10240',
+            'proof_document' => 'nullable|file|mimes:pdf,png,jpg,jpeg|max:10240',
+            'proof_file' => 'nullable|file|mimes:pdf,png,jpg,jpeg|max:10240',
+            'file' => 'nullable|file|mimes:pdf,png,jpg,jpeg|max:10240',
+        ], [
+            'document.required_without_all' => 'A proof document (PDF, PNG, or JPG) is required.',
+            'document.mimes' => 'The proof document must be a PDF, PNG, JPG, or JPEG file.',
+            'document.max' => 'The proof document may not exceed 10MB in size.',
+            'proof_document.mimes' => 'The proof document must be a PDF, PNG, JPG, or JPEG file.',
+            'proof_document.max' => 'The proof document may not exceed 10MB in size.',
+            'proof_file.mimes' => 'The proof document must be a PDF, PNG, JPG, or JPEG file.',
+            'proof_file.max' => 'The proof document may not exceed 10MB in size.',
+            'file.mimes' => 'The proof document must be a PDF, PNG, JPG, or JPEG file.',
+            'file.max' => 'The proof document may not exceed 10MB in size.',
         ]);
+
+        $file = $request->file('document')
+            ?? $request->file('proof_document')
+            ?? $request->file('proof_file')
+            ?? $request->file('file');
+
+        if (!$file) {
+            throw ValidationException::withMessages([
+                'document' => ['A PDF proof document is required.'],
+            ]);
+        }
+
+        $documentOriginalName = $file->getClientOriginalName();
+        $documentPath = $file->store('institution_documents', 'public');
 
         // Generate random secure password if not provided in verification request
         $password = $validated['password'] ?? \Illuminate\Support\Str::random(32);
@@ -310,7 +350,7 @@ class AuthController extends Controller
             $lastName = $parts[1] ?? '';
         }
 
-        return DB::transaction(function () use ($validated, $password, $institutionName, $contactNo, $address, $firstName, $lastName) {
+        return DB::transaction(function () use ($validated, $password, $institutionName, $contactNo, $address, $firstName, $lastName, $documentPath, $documentOriginalName) {
             // Institution role is role_id = 2
             $roleId = 2;
 
@@ -329,10 +369,13 @@ class AuthController extends Controller
                 'first_name' => $firstName,
                 'last_name' => $lastName,
                 'is_approved' => false,
+                'status' => 'pending',
+                'document_path' => $documentPath,
+                'document_original_name' => $documentOriginalName,
             ]);
 
             return response()->json([
-                'message' => 'Institution registered successfully',
+                'message' => 'Institution registered successfully. Your application and proof document are under review.',
                 'token' => null,
                 'user' => [
                     'id' => $user->id,
@@ -343,6 +386,99 @@ class AuthController extends Controller
                     'institution' => $institution,
                 ],
             ], 201);
+        });
+    }
+
+    /**
+     * Submit an appeal request for a rejected institution (public or credentials-based).
+     */
+    public function submitAppeal(Request $request)
+    {
+        $request->validate([
+            'email' => 'required_without:user_id|nullable|email',
+            'password' => 'required_without:user_id|nullable|string',
+            'appeal_reason' => 'required_without:reason|nullable|string|min:5|max:2000',
+            'reason' => 'nullable|string|min:5|max:2000',
+            'document' => 'required_without_all:appeal_document,proof_document,file|file|mimes:pdf,png,jpg,jpeg|max:10240',
+            'appeal_document' => 'nullable|file|mimes:pdf,png,jpg,jpeg|max:10240',
+            'proof_document' => 'nullable|file|mimes:pdf,png,jpg,jpeg|max:10240',
+            'file' => 'nullable|file|mimes:pdf,png,jpg,jpeg|max:10240',
+        ], [
+            'document.required_without_all' => 'An updated PDF / JPG / PNG document is required for the appeal request.',
+            'document.mimes' => 'The appeal document must be a PDF / JPG / PNG file.',
+            'document.max' => 'The appeal document may not exceed 10MB in size.',
+            'appeal_document.mimes' => 'The appeal document must be a PDF / JPG / PNG file.',
+            'appeal_document.max' => 'The appeal document may not exceed 10MB in size.',
+            'proof_document.mimes' => 'The appeal document must be a PDF / JPG / PNG file.',
+            'proof_document.max' => 'The appeal document may not exceed 10MB in size.',
+            'file.mimes' => 'The appeal document must be a PDF / JPG / PNG file.',
+            'file.max' => 'The appeal document may not exceed 10MB in size.',
+            'appeal_reason.required_without' => 'Please provide a reason or explanation for your appeal.',
+        ]);
+
+        $user = $request->user();
+
+        if (!$user && $request->filled('email')) {
+            $user = User::where('email', $request->email)->first();
+            if (!$user || !Hash::check($request->password, $user->hash_password)) {
+                return response()->json(['message' => 'Invalid email or password.'], 401);
+            }
+        }
+
+        if (!$user) {
+            return response()->json(['message' => 'Authentication required or invalid credentials.'], 401);
+        }
+
+        $institution = $user->institution;
+        if (!$institution) {
+            return response()->json(['message' => 'No institution record found for this account.'], 404);
+        }
+
+        if ($institution->is_approved) {
+            return response()->json(['message' => 'This institution account is already approved.'], 400);
+        }
+
+        if ($institution->status !== 'rejected') {
+            return response()->json([
+                'message' => 'Only rejected applications are eligible to submit an appeal.',
+                'current_status' => $institution->status,
+            ], 400);
+        }
+
+        $file = $request->file('document')
+            ?? $request->file('appeal_document')
+            ?? $request->file('proof_document')
+            ?? $request->file('file');
+
+        if (!$file) {
+            throw ValidationException::withMessages([
+                'document' => ['An updated PDF document is required for your appeal.'],
+            ]);
+        }
+
+        $appealReason = $request->input('appeal_reason') ?? $request->input('reason');
+        $originalName = $file->getClientOriginalName();
+        $path = $file->store('institution_appeals', 'public');
+
+        return DB::transaction(function () use ($institution, $appealReason, $path, $originalName) {
+            $institution->update([
+                'status' => 'appealed',
+                'is_approved' => false,
+            ]);
+
+            $appeal = InstitutionAppeal::create([
+                'institution_id' => $institution->institution_id,
+                'appeal_reason' => $appealReason,
+                'document_path' => $path,
+                'document_original_name' => $originalName,
+                'status' => 'pending',
+            ]);
+
+            return response()->json([
+                'message' => 'Appeal request submitted successfully. Our administration team will review your newly submitted document.',
+                'institution' => $institution->fresh(['appeals']),
+                'appeal' => $appeal,
+            ], 200);
         });
     }
 

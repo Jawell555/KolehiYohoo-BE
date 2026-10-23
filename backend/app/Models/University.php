@@ -4,6 +4,7 @@ namespace App\Models;
 
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Facades\Auth;
 
 class University extends Model
 {
@@ -11,7 +12,7 @@ class University extends Model
 
     protected $table = 'universities';
     protected $primaryKey = 'university_id';
-    public $timestamps = false;
+    public $timestamps = true;
 
     protected $fillable = [
         'institution_id',
@@ -21,11 +22,27 @@ class University extends Model
         'address',
         'website',
         'graduate_programs',
+        'latitude',
+        'longitude',
+        'updated_by',
     ];
+
+    protected static function booted()
+    {
+        static::updating(function ($university) {
+            if (Auth::check()) {
+                $university->updated_by = Auth::id();
+            }
+        });
+    }
 
     /**
      * Courses offered by this university (via the course_offerings pivot table).
      */
+public function updater(){
+    return $this->belongsTo(User::class, 'updated_by');
+}
+
     public function courses()
     {
         return $this->belongsToMany(Course::class, 'course_offerings', 'university_id', 'course_id');
@@ -47,12 +64,18 @@ class University extends Model
 
         return [
             'id' => $this->university_id,
+            'institution_id' => $this->institution_id,
             'name' => $this->name,
             'abbreviation' => $this->abbreviation ?: $this->name,
             'institution_type' => $this->institution_type,
             'address' => $this->address,
             'website' => $this->website,
             'graduate_programs' => $this->graduate_programs,
+            'latitude' => $this->latitude !== null ? (float) $this->latitude : null,
+            'longitude' => $this->longitude !== null ? (float) $this->longitude : null,
+            'updated_by' => $this->updated_by,
+            'created_at' => $this->created_at?->toISOString(),
+            'updated_at' => $this->updated_at?->toISOString(),
             'courses_count' => $this->courses_count ?? ($this->relationLoaded('courses') ? $courses->count() : 0),
             'courses' => $courses->map(fn (Course $c) => $c->toApiArray())->all(),
         ];

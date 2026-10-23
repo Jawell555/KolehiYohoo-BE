@@ -24,19 +24,33 @@ class AdminController extends Controller
         return response()->json([
             'total_schools' => University::count(),
             'total_courses' => Course::count(),
-            'pending_requests' => Institution::where('is_approved', false)->count(),
+            'pending_requests' => Institution::where('is_approved', false)
+                ->whereIn('status', ['pending', 'appealed'])
+                ->count(),
+            'pending_registrations' => Institution::where('status', 'pending')->count(),
+            'pending_appeals' => Institution::where('status', 'appealed')->count(),
+            'rejected_requests' => Institution::where('status', 'rejected')->count(),
         ]);
     }
 
     /**
-     * List all pending institution verification requests.
+     * List all pending institution verification requests (both new and appealed).
      */
-    public function pendingInstitutions()
+    public function pendingInstitutions(Request $request)
     {
-        $pending = Institution::with('user:id,email,created_at')
-            ->where('is_approved', false)
-            ->orderBy('institution_id', 'desc')
-            ->get();
+        $status = $request->query('status');
+
+        $query = Institution::with(['user:id,email,created_at', 'appeals'])
+            ->where('is_approved', false);
+
+        if ($status && $status !== 'all') {
+            $query->where('status', $status);
+        } else if (!$status) {
+            // Default: show applications requiring admin action (pending registration or appealed)
+            $query->whereIn('status', ['pending', 'appealed']);
+        }
+
+        $pending = $query->orderBy('institution_id', 'desc')->get();
 
         return response()->json(['data' => $pending]);
     }
@@ -62,13 +76,15 @@ class AdminController extends Controller
         DB::transaction(function () use ($institution) {
             // 1. Mark institution as approved
             $institution->is_approved = true;
+            $institution->status = 'approved';
+            $institution->rejection_reason = null;
             $institution->save();
 
-            // 1b. Set the temporary password on the user account
-            // if ($institution->user) {
-            //     $institution->user->hash_password = Hash::make($tempPassword);
-            //     $institution->user->save();
-            // }
+            // 1b. Mark pending appeals as approved
+            $institution->appeals()->where('status', 'pending')->update([
+                'status' => 'approved',
+                'admin_notes' => 'Approved by administrator',
+            ]);
 
             // 2. Check if university with a matching name already exists to claim it
             $university = University::where('name', 'ILIKE', $institution->institution_name)->first();
@@ -114,7 +130,7 @@ class AdminController extends Controller
     }
 
     /**
-     * Reject and delete a pending application.
+     * Reject a pending application or appeal request.
      */
     public function rejectInstitution(Request $request, int $id)
     {
@@ -127,8 +143,6 @@ class AdminController extends Controller
         $repName = trim(($institution->first_name ?? '') . ' ' . ($institution->last_name ?? '')) ?: 'Institutional Representative';
         $schoolName = $institution->institution_name;
         $reason = $request->input('reason', 'Incomplete verification details, unconfirmed institutional affiliation, or duplicate records.');
-
-
 
         $emailSent = false;
         if ($userEmail) {
@@ -143,18 +157,89 @@ class AdminController extends Controller
                 Log::error('Failed to send rejection email: ' . $e->getMessage());
             }
         }
-        DB::transaction(function () use ($institution) {
-            $user = $institution->user;
-            $institution->delete();
-            if ($user) {
-                $user->delete();
-            }
-        });
+
+        // Allow permanent deletion if explicitly requested
+        if ($request->boolean('permanent') || $request->boolean('force')) {
+            DB::transaction(function () use ($institution) {
+                $user = $institution->user;
+                $institution->delete();
+                if ($user) {
+                    $user->delete();
+                }
+            });
+
+            return response()->json([
+                'message' => "Institution '{$schoolName}' has been permanently deleted."
+                    . ($emailSent ? ' Rejection email was sent.' : ''),
+                'email_sent' => $emailSent,
+            ]);
+        }
+
+        // Mark as rejected and allow appeal
+        $institution->update([
+            'is_approved' => false,
+            'status' => 'rejected',
+            'rejection_reason' => $reason,
+            'rejected_at' => now(),
+        ]);
+
+        $institution->appeals()->where('status', 'pending')->update([
+            'status' => 'rejected',
+            'admin_notes' => $reason,
+        ]);
 
         return response()->json([
             'message' => "Institution '{$schoolName}' has been rejected."
                 . ($emailSent ? ' Rejection email was sent.' : ' However, the rejection email could not be sent.'),
             'email_sent' => $emailSent,
+            'institution' => $institution->fresh(),
+        ]);
+    }
+
+    /**
+     * Download or view the institution's initial proof document.
+     */
+    public function viewDocument(int $id)
+    {
+        $institution = Institution::find($id);
+        if (!$institution || !$institution->document_path) {
+            return response()->json(['message' => 'Document not found.'], 404);
+        }
+
+        $path = storage_path('app/public/' . $institution->document_path);
+        if (!file_exists($path)) {
+            return response()->json(['message' => 'Document file does not exist on storage.'], 404);
+        }
+
+        $mime = mime_content_type($path) ?: 'application/octet-stream';
+
+        return response()->file($path, [
+            'Content-Type' => $mime,
+            'Content-Disposition' => 'inline; filename="' . ($institution->document_original_name ?: basename($path)) . '"',
+        ]);
+    }
+
+    /**
+     * Download or view the institution's latest appeal document.
+     */
+    public function viewAppealDocument(int $id)
+    {
+        $institution = Institution::with('latestAppeal')->find($id);
+        $appeal = $institution?->latestAppeal;
+        if (!$appeal || !$appeal->document_path) {
+            return response()->json(['message' => 'Appeal document not found.'], 404);
+        }
+
+        $path = storage_path('app/public/' . $appeal->document_path);
+        if (!file_exists($path)) {
+            return response()->json(['message' => 'Appeal document file does not exist on storage.'], 404);
+        }
+
+        $mime = mime_content_type($path) ?: 'application/octet-stream';
+
+        return response()->file($path, [
+            'Content-Type' => $mime,
+            'Content-Disposition' => 'inline; filename="' . ($appeal->document_original_name ?: basename($path)) . '"',
         ]);
     }
 
@@ -175,13 +260,15 @@ class AdminController extends Controller
             'address' => 'nullable|string|max:500',
             'website' => 'nullable|string|max:255',
             'graduate_programs' => 'nullable|string|max:2000',
+            'latitude' => 'nullable|numeric|between:-90,90',
+            'longitude' => 'nullable|numeric|between:-180,180',
         ]);
 
         $university->update($validated);
 
         return response()->json([
             'message' => 'University details updated successfully.',
-            'data' => $university->toApiArray(),
+            'data' => $university->fresh('courses.category')->toApiArray(),
         ]);
     }
 }
