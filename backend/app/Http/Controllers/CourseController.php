@@ -3,18 +3,23 @@
 namespace App\Http\Controllers;
 
 use App\Models\Course;
+use Illuminate\Http\Request;
 
 class CourseController extends Controller
 {
     /**
-     * All courses that are offered by at least one university.
-     * Used to populate the course search dropdown.
+     * All courses that are offered by at least one university (or all courses when ?all=1).
+     * Used to populate the course search dropdown and institution program offerings.
      */
-    public function index()
+    public function index(Request $request)
     {
-        $courses = Course::query()
-            ->with('category')
-            ->whereHas('universities')
+        $query = Course::query()->with('category');
+
+        if (!$request->boolean('all')) {
+            $query->whereHas('universities');
+        }
+
+        $courses = $query
             ->withCount('universities')
             ->orderBy('course_name')
             ->get()

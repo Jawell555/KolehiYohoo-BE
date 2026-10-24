@@ -122,7 +122,8 @@ class InstitutionPortalController extends Controller
         $university->courses()->syncWithoutDetaching([$validated['course_id']]);
 
         return response()->json([
-            'message'=>'Course added successfully.',
+            'message' => 'Course added successfully.',
+            'courses' => $university->fresh('courses.category')->toApiArray()['courses'],
             'university' => $university->fresh('courses.category')->toApiArray()['courses'],
         ]);
 
@@ -138,8 +139,9 @@ class InstitutionPortalController extends Controller
         $university->courses()->detach($courseId);
 
         return response()->json([
-            'message'=>'Program removed from offering',
-            'courses'=> $university->fresh('courses.category')->toApiArray()['courses'],
+            'message' => 'Program removed from offering',
+            'courses' => $university->fresh('courses.category')->toApiArray()['courses'],
+            'university' => $university->fresh('courses.category')->toApiArray()['courses'],
         ]);
     }
 
