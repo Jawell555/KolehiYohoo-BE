@@ -67,7 +67,9 @@ class InstitutionPortalController extends Controller
             return response()->json(['message'=>'Approved institution account required.'], 403);
         }
 
-        $university = University::where('institution_id', $institution->institution_id)->first();
+        $university = University::where('institution_id', $institution->institution_id)
+            ->when($request->input('university_id') ?? $request->input('id'), fn ($query, $id) => $query->where('university_id', $id))
+            ->first();
 
         if(!$university){
             return response()->json(['message'=>
@@ -76,6 +78,8 @@ class InstitutionPortalController extends Controller
         }
 
         $validated = $request->validate([
+            'university_id' => 'nullable|integer',
+            'name' => 'nullable|string|max:255',
             'website' => 'nullable|string|max:255',
             'address' => 'nullable|string|max:500',
             'abbreviation' => 'nullable|string|max:50',
@@ -83,10 +87,18 @@ class InstitutionPortalController extends Controller
             'graduate_programs' => 'nullable|string',
             'latitude'=> 'nullable|numeric|between:-90,90',
             'longitude' => 'nullable|numeric|between:-180,180',
+            'course_ids' => 'nullable|array',
+            'course_ids.*' => 'integer|exists:courses,course_id',
         ]);
 
+        $updateData = collect($validated)->except(['university_id', 'course_ids'])->toArray();
+
         //Updating Automatically Triggers Updated_at Timestamp
-        $university->update($validated);
+        $university->update($updateData);
+
+        if (array_key_exists('course_ids', $validated) && is_array($validated['course_ids'])) {
+            $university->courses()->sync($validated['course_ids']);
+        }
 
         return response()->json([
             'message'=>'School profile updated successfully.',
@@ -119,11 +131,13 @@ class InstitutionPortalController extends Controller
     //Remove a course from uni
     public function removeCourse(Request $request, int $courseId){
         $institution = $request->user()->institution;
-        $university = University::where('institution_id', $institution->institution_id)->firstOrFail();
+        $university = University::where('institution_id', $institution->institution_id)
+            ->when($request->input('university_id') ?? $request->query('university_id'), fn ($query, $id) => $query->where('university_id', $id))
+            ->firstOrFail();
 
-        $university ->courses()->detach($courseId);
+        $university->courses()->detach($courseId);
 
-        return response()-> json([
+        return response()->json([
             'message'=>'Program removed from offering',
             'courses'=> $university->fresh('courses.category')->toApiArray()['courses'],
         ]);
@@ -223,10 +237,6 @@ class InstitutionPortalController extends Controller
                 'status' => 'pending',
             ]);
 
-            if (!empty($validated['course_ids'])) {
-                $university->courses()->sync($validated['course_ids']);
-            }
-
             return response()->json([
                 'message' => 'Appeal request submitted successfully. Our administration team will review your newly attached document.',
                 'institution' => $institution->fresh(['appeals']),
@@ -282,25 +292,31 @@ class InstitutionPortalController extends Controller
             ], 409);
         }
 
-        $university = University::create([
-        'institution_id'    => $institution->institution_id,
-        'name'              => $validated['name'],
-        'abbreviation'      => $validated['abbreviation'] ?? $validated['name'],
-        'institution_type'  => $validated['institution_type'],
-        'address'           => $validated['address'] ?? null,
-        'website'           => $validated['website'] ?? null,
-        'graduate_programs' => $validated['graduate_programs'] ?? null,
-        'latitude'          => $validated['latitude'] ?? null,
-        'longitude'         => $validated['longitude'] ?? null,
-        'is_approved'       => false,
-        'status'            => 'pending',
-        'rejection_reason'  => null,
-        'updated_by'        => $request->user()->id,
-        ]);
+        return DB::transaction(function () use ($institution, $validated, $request) {
+            $university = University::create([
+                'institution_id'    => $institution->institution_id,
+                'name'              => $validated['name'],
+                'abbreviation'      => $validated['abbreviation'] ?? $validated['name'],
+                'institution_type'  => $validated['institution_type'],
+                'address'           => $validated['address'] ?? null,
+                'website'           => $validated['website'] ?? null,
+                'graduate_programs' => $validated['graduate_programs'] ?? null,
+                'latitude'          => $validated['latitude'] ?? null,
+                'longitude'         => $validated['longitude'] ?? null,
+                'is_approved'       => false,
+                'status'            => 'pending',
+                'rejection_reason'  => null,
+                'updated_by'        => $request->user()->id,
+            ]);
 
-        return response()->json([
-        'message' => 'University request submitted successfully. Our administration team will review it.',
-        'university' => $university->fresh('courses.category')->toApiArray(),
-        ], 201);
+            if (!empty($validated['course_ids'])) {
+                $university->courses()->sync($validated['course_ids']);
+            }
+
+            return response()->json([
+                'message' => 'University request submitted successfully. Our administration team will review it.',
+                'university' => $university->fresh('courses.category')->toApiArray(),
+            ], 201);
+        });
     }
 }
