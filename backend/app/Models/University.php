@@ -25,7 +25,16 @@ class University extends Model
         'latitude',
         'longitude',
         'updated_by',
+        'is_approved',
+        'status',
+        'rejection_reason',
     ];
+
+    protected function casts():array{
+        return[
+            'is_approved'=> 'boolean',
+        ];
+    }
 
     protected static function booted()
     {
@@ -78,6 +87,9 @@ public function updater(){
             'updated_at' => $this->updated_at?->toISOString(),
             'courses_count' => $this->courses_count ?? ($this->relationLoaded('courses') ? $courses->count() : 0),
             'courses' => $courses->map(fn (Course $c) => $c->toApiArray())->all(),
+            'is_approved' => (bool) $this->is_approved,
+            'status' => $this->status ?? ($this->is_approved ? 'approved' : 'pending'),
+            'rejection_reason' => $this->rejection_reason,
         ];
     }
 }

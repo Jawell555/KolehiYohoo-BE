@@ -551,7 +551,10 @@ class AuthController extends Controller
             if (strtolower($roleName) !== $expectedRole) {
                 $article = in_array(strtolower($roleName)[0], ['a', 'e', 'i', 'o', 'u']) ? 'an' : 'a';
                 return response()->json([
-                    'message' => "Unauthorized. This account is registered as {$article} {$roleName} and cannot log in through the {$expectedRole} portal.",
+                    'message' => "This account is registered as {$article} {$roleName}.",
+                    'role_mismatch' => true,
+                    'actual_role' => $roleName,
+                    'expected_role' => $expectedRole,
                 ], 403);
             }
         }
@@ -561,7 +564,9 @@ class AuthController extends Controller
             if ((int) $user->role_id !== $expectedRoleId) {
                 $article = in_array(strtolower($roleName)[0], ['a', 'e', 'i', 'o', 'u']) ? 'an' : 'a';
                 return response()->json([
-                    'message' => "Unauthorized. This account is registered as {$article} {$roleName}.",
+                    'message' => "This account is registered as {$article} {$roleName}.",
+                    'role_mismatch' => true,
+                    'actual_role' => $roleName,
                 ], 403);
             }
         }

@@ -19,7 +19,9 @@ class UniversityController extends Controller
      */
     public function index(Request $request)
     {
-        $query = University::query()->withCount('courses')->orderBy('name');
+        $query = University::query()
+        ->where('is_approved', true)//Approved Only
+        ->withCount('courses')->orderBy('name');
 
         $courseId = $request->integer('course_id');
         $courseText = trim((string) $request->query('course', ''));
@@ -61,7 +63,9 @@ class UniversityController extends Controller
      */
     public function show(int $id)
     {
-        $university = University::with('courses.category')->withCount('courses')->find($id);
+        $university = University::with('courses.category')->withCount('courses')
+        ->where('is_approved', true)//Approved Only
+        ->find($id);
 
         if (!$university) {
             return response()->json(['message' => 'University not found'], 404);

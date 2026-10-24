@@ -44,21 +44,26 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::get('/stats', [AdminController::class, 'stats']);
         Route::get('/pending-institutions', [AdminController::class, 'pendingInstitutions']);
         Route::patch('/institutions/{id}/approve', [AdminController::class, 'approveInstitution'])->whereNumber('id');
-        Route::delete('/institutions/{id}/reject', [AdminController::class, 'rejectInstitution'])->whereNumber('id');
+        Route::match(['patch', 'delete'], '/institutions/{id}/reject', [AdminController::class, 'rejectInstitution'])->whereNumber('id');
         Route::get('/institutions/{id}/document', [AdminController::class, 'viewDocument'])->whereNumber('id');
         Route::get('/institutions/{id}/appeal-document', [AdminController::class, 'viewAppealDocument'])->whereNumber('id');
         Route::put('/universities/{id}', [AdminController::class, 'updateUniversity'])->whereNumber('id');
+        Route::get('/pending-universities', [AdminController::class, 'pendingUniversities']);
+        Route::patch('/universities/{id}/approve', [AdminController::class, 'approvePendingUniversity'])->whereNumber('id');
+        Route::match(['patch', 'delete'], '/universities/{id}/reject', [AdminController::class, 'rejectPendingUniversity'])->whereNumber('id');
     });
 
     //Institution Portal Routes
     Route::middleware('role:institution')->prefix('institution')->group(function(){
         Route::get('/verification-status', [InstitutionPortalController::class, 'verificationStatus']);
         Route::post('/appeal', [InstitutionPortalController::class, 'submitAppeal']);
-        Route::get('/my-school', [InstitutionPortalController::class,'mySchool']);
+        Route::get('/my-schools', [InstitutionPortalController::class,'mySchools']);
+        Route::delete('/my-schools/{id}', [InstitutionPortalController::class,'deleteUniversity'])
+            ->whereNumber('id');
         Route::put('/my-school', [InstitutionPortalController::class,'updateSchool']);
         Route::post('/my-school/courses',[InstitutionPortalController::class,'addCourse']);
         Route::delete('/my-school/courses/{courseId}',[InstitutionPortalController::class,'removeCourse'])->whereNumber('courseId');
+        Route::post('/university', [InstitutionPortalController::class, 'requestAddUniversity']);
     });
 
 });
-
