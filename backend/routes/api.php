@@ -12,13 +12,15 @@ use Illuminate\Support\Facades\Route;
 Route::middleware('throttle:10,1')->group(function () {
     Route::post('/register', [AuthController::class, 'register']);
     Route::post('/verify-otp', [AuthController::class, 'verifyOtp']);
-    Route::post('/resend-otp', [AuthController::class, 'resendOtp'])->middleware('throttle:2,1,resend_otp');//limit resend otp to 2 per minute per IP
+    Route::post('/resend-otp', [AuthController::class, 'resendOtp'])->middleware('throttle:2,1,resend_otp'); // limit resend otp to 2 per minute per IP
     Route::post('/login', [AuthController::class, 'login']);
-    Route::post('/auth/google',[AuthController::class, 'googleLogin']);
+    Route::post('/auth/google', [AuthController::class, 'googleLogin']);
     Route::post('/student/login', [AuthController::class, 'loginStudent']);
     Route::post('/institution/login', [AuthController::class, 'loginInstitution']);
     Route::post('/admin/login', [AuthController::class, 'loginAdmin']);
     Route::post('/institutions/appeal', [AuthController::class, 'submitAppeal']);
+    Route::post('/forgot-password', [AuthController::class, 'forgotPassword'])->middleware('throttle:3,1');
+    Route::post('/reset-password', [AuthController::class, 'resetPassword'])->middleware('throttle:5,1');
 });
 
 // Public School Directory Routes
@@ -53,16 +55,16 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::match(['patch', 'delete'], '/universities/{id}/reject', [AdminController::class, 'rejectPendingUniversity'])->whereNumber('id');
     });
 
-    //Institution Portal Routes
-    Route::middleware('role:institution')->prefix('institution')->group(function(){
+    // Institution Portal Routes
+    Route::middleware('role:institution')->prefix('institution')->group(function () {
         Route::get('/verification-status', [InstitutionPortalController::class, 'verificationStatus']);
         Route::post('/appeal', [InstitutionPortalController::class, 'submitAppeal']);
-        Route::get('/my-schools', [InstitutionPortalController::class,'mySchools']);
-        Route::delete('/my-schools/{id}', [InstitutionPortalController::class,'deleteUniversity'])
+        Route::get('/my-schools', [InstitutionPortalController::class, 'mySchools']);
+        Route::delete('/my-schools/{id}', [InstitutionPortalController::class, 'deleteUniversity'])
             ->whereNumber('id');
-        Route::put('/my-school', [InstitutionPortalController::class,'updateSchool']);
-        Route::post('/my-school/courses',[InstitutionPortalController::class,'addCourse']);
-        Route::delete('/my-school/courses/{courseId}',[InstitutionPortalController::class,'removeCourse'])->whereNumber('courseId');
+        Route::put('/my-school', [InstitutionPortalController::class, 'updateSchool']);
+        Route::post('/my-school/courses', [InstitutionPortalController::class, 'addCourse']);
+        Route::delete('/my-school/courses/{courseId}', [InstitutionPortalController::class, 'removeCourse'])->whereNumber('courseId');
         Route::post('/university', [InstitutionPortalController::class, 'requestAddUniversity']);
     });
 

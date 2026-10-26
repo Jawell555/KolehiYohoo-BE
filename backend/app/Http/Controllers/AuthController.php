@@ -2,41 +2,45 @@
 
 namespace App\Http\Controllers;
 
+use App\Mail\ResetPasswordMail;
+use App\Mail\SendOtpMail;
+use App\Models\EmailOtp;
 use App\Models\Institution;
 use App\Models\InstitutionAppeal;
 use App\Models\Role;
 use App\Models\Student;
 use App\Models\User;
-use App\Models\EmailOtp;
-use App\Mail\SendOtpMail;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
-use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 
 class AuthController extends Controller
 {
-    public function googleLogin(Request $request){
+    public function googleLogin(Request $request)
+    {
         $request->validate([
-            'credential'=>'required|string',
+            'credential' => 'required|string',
         ]);
 
-        //Verify Google Token - Google Tokeninfo API
+        // Verify Google Token - Google Tokeninfo API
         $response = Http::get("https://oauth2.googleapis.com/tokeninfo?id_token={$request->credential}");
 
-        if($response -> failed()){
-            return response()->json(['message'=>'Invalid Google Token.'],401);
+        if ($response->failed()) {
+            return response()->json(['message' => 'Invalid Google Token.'], 401);
         }
         $payload = $response->json();
 
-        //Verify audience matches client id
+        // Verify audience matches client id
         $expectedClientId = config('services.google.client_id');
 
-        if ($expectedClientId && ($payload['aud'] ?? null) !== $expectedClientId){
-            return response()->json(['message'=>'Token audience mismatch.'],401);
+        if ($expectedClientId && ($payload['aud'] ?? null) !== $expectedClientId) {
+            return response()->json(['message' => 'Token audience mismatch.'], 401);
         }
 
         $email = $payload['email'] ?? null;
@@ -45,16 +49,16 @@ class AuthController extends Controller
         $givenName = trim($payload['given_name'] ?? '');
         $familyName = trim($payload['family_name'] ?? '');
 
-        if (!empty($givenName) && !empty($familyName)) {
+        if (! empty($givenName) && ! empty($familyName)) {
             $firstName = $givenName;
             $lastName = $familyName;
         } else {
             $parts = explode(' ', $fullName, 2);
             $firstName = $parts[0] ?: 'Google';
-            $lastName = !empty($parts[1]) ? trim($parts[1]) : 'User';
+            $lastName = ! empty($parts[1]) ? trim($parts[1]) : 'User';
         }
 
-        if (!$email || !$googleId) {
+        if (! $email || ! $googleId) {
             return response()->json(['message' => 'Incomplete Google Account Info.'], 400);
         }
 
@@ -66,11 +70,11 @@ class AuthController extends Controller
 
             if ($user) {
                 // If registered user but without google_id
-                if (!$user->google_id) {
+                if (! $user->google_id) {
                     $user->google_id = $googleId;
                 }
                 // Google accounts are verified
-                if (!$user->email_verified_at) {
+                if (! $user->email_verified_at) {
                     $user->email_verified_at = now();
                 }
                 $user->save();
@@ -175,19 +179,20 @@ class AuthController extends Controller
             ->latest()
             ->first();
 
-        if (!$record || $record->otp !== $validated['otp']) {
+        if (! $record || $record->otp !== $validated['otp']) {
             return response()->json([
                 'message' => 'Invalid or expired verification code.',
             ], 422);
         }
 
         // Flow 1: Pending registration in payload (Student signup flow)
-        if (!empty($record->payload)) {
+        if (! empty($record->payload)) {
             $payload = $record->payload;
 
             // Check if user was registered in the meantime
             if (User::where('email', $validated['email'])->exists()) {
                 $record->delete();
+
                 return response()->json([
                     'message' => 'An account with this email already exists. Please log in.',
                 ], 422);
@@ -236,7 +241,7 @@ class AuthController extends Controller
 
         // Flow 2: Existing User verifying their email address
         $user = User::where('email', $validated['email'])->first();
-        if (!$user) {
+        if (! $user) {
             return response()->json([
                 'message' => 'User not found.',
             ], 404);
@@ -273,7 +278,7 @@ class AuthController extends Controller
         $pendingOtp = EmailOtp::where('email', $validated['email'])->latest()->first();
         $user = User::where('email', $validated['email'])->first();
 
-        if (!$pendingOtp && !$user) {
+        if (! $pendingOtp && ! $user) {
             return response()->json([
                 'message' => 'No registration or user found for this email.',
             ], 404);
@@ -326,7 +331,7 @@ class AuthController extends Controller
             ?? $request->file('proof_file')
             ?? $request->file('file');
 
-        if (!$file) {
+        if (! $file) {
             throw ValidationException::withMessages([
                 'document' => ['A PDF proof document is required.'],
             ]);
@@ -336,7 +341,7 @@ class AuthController extends Controller
         $documentPath = $file->store('institution_documents', 'public');
 
         // Generate random secure password if not provided in verification request
-        $password = $validated['password'] ?? \Illuminate\Support\Str::random(32);
+        $password = $validated['password'] ?? Str::random(32);
         $institutionName = $validated['institution_name'] ?? $validated['school_name'] ?? 'Partner Institution';
         $contactNo = $validated['contact_no'] ?? $validated['phone'] ?? null;
         $address = $validated['address'] ?? $validated['notes'] ?? null;
@@ -344,7 +349,7 @@ class AuthController extends Controller
         $firstName = $validated['first_name'] ?? null;
         $lastName = $validated['last_name'] ?? null;
 
-        if (!$firstName && !empty($validated['rep_name'])) {
+        if (! $firstName && ! empty($validated['rep_name'])) {
             $parts = explode(' ', trim($validated['rep_name']), 2);
             $firstName = $parts[0];
             $lastName = $parts[1] ?? '';
@@ -418,19 +423,19 @@ class AuthController extends Controller
 
         $user = $request->user();
 
-        if (!$user && $request->filled('email')) {
+        if (! $user && $request->filled('email')) {
             $user = User::where('email', $request->email)->first();
-            if (!$user || !Hash::check($request->password, $user->hash_password)) {
+            if (! $user || ! Hash::check($request->password, $user->hash_password)) {
                 return response()->json(['message' => 'Invalid email or password.'], 401);
             }
         }
 
-        if (!$user) {
+        if (! $user) {
             return response()->json(['message' => 'Authentication required or invalid credentials.'], 401);
         }
 
         $institution = $user->institution;
-        if (!$institution) {
+        if (! $institution) {
             return response()->json(['message' => 'No institution record found for this account.'], 404);
         }
 
@@ -450,7 +455,7 @@ class AuthController extends Controller
             ?? $request->file('proof_document')
             ?? $request->file('file');
 
-        if (!$file) {
+        if (! $file) {
             throw ValidationException::withMessages([
                 'document' => ['An updated PDF document is required for your appeal.'],
             ]);
@@ -488,6 +493,7 @@ class AuthController extends Controller
     public function loginStudent(Request $request)
     {
         $request->merge(['role' => 'student', 'role_id' => 1]);
+
         return $this->login($request);
     }
 
@@ -497,6 +503,7 @@ class AuthController extends Controller
     public function loginInstitution(Request $request)
     {
         $request->merge(['role' => 'institution', 'role_id' => 2]);
+
         return $this->login($request);
     }
 
@@ -506,6 +513,7 @@ class AuthController extends Controller
     public function loginAdmin(Request $request)
     {
         $request->merge(['role' => 'admin', 'role_id' => 3]);
+
         return $this->login($request);
     }
 
@@ -523,7 +531,7 @@ class AuthController extends Controller
 
         $user = User::where('email', $validated['email'])->first();
 
-        if (!$user || !Hash::check($validated['password'], $user->hash_password)) {
+        if (! $user || ! Hash::check($validated['password'], $user->hash_password)) {
             return response()->json([
                 'message' => 'Invalid credentials',
             ], 401);
@@ -546,10 +554,11 @@ class AuthController extends Controller
         // }
 
         // Enforce role matching if a specific role or role_id was requested
-        if (!empty($validated['role'])) {
+        if (! empty($validated['role'])) {
             $expectedRole = strtolower($validated['role']);
             if (strtolower($roleName) !== $expectedRole) {
                 $article = in_array(strtolower($roleName)[0], ['a', 'e', 'i', 'o', 'u']) ? 'an' : 'a';
+
                 return response()->json([
                     'message' => "This account is registered as {$article} {$roleName}.",
                     'role_mismatch' => true,
@@ -559,10 +568,11 @@ class AuthController extends Controller
             }
         }
 
-        if (!empty($validated['role_id'])) {
+        if (! empty($validated['role_id'])) {
             $expectedRoleId = (int) $validated['role_id'];
             if ((int) $user->role_id !== $expectedRoleId) {
                 $article = in_array(strtolower($roleName)[0], ['a', 'e', 'i', 'o', 'u']) ? 'an' : 'a';
+
                 return response()->json([
                     'message' => "This account is registered as {$article} {$roleName}.",
                     'role_mismatch' => true,
@@ -579,7 +589,7 @@ class AuthController extends Controller
             'user' => [
                 'id' => $user->id,
                 'email' => $user->email,
-                'email_verified' => !is_null($user->email_verified_at),
+                'email_verified' => ! is_null($user->email_verified_at),
                 'phone' => $user->student?->contact_no ?? $user->institution?->contact_no,
                 'role_id' => $user->role_id,
                 'role' => $roleName,
@@ -602,7 +612,7 @@ class AuthController extends Controller
             'user' => [
                 'id' => $user->id,
                 'email' => $user->email,
-                'email_verified' => !is_null($user->email_verified_at),
+                'email_verified' => ! is_null($user->email_verified_at),
                 'phone' => $user->student?->contact_no ?? $user->institution?->contact_no,
                 'role_id' => $user->role_id,
                 'role' => $user->role_name,
@@ -620,7 +630,7 @@ class AuthController extends Controller
     public function updateProfile(Request $request)
     {
         $user = $request->user();
-        if (!$user) {
+        if (! $user) {
             return response()->json(['message' => 'Unauthenticated'], 401);
         }
 
@@ -641,13 +651,13 @@ class AuthController extends Controller
         ];
 
         if ($request->filled('email') && strtolower($request->email) !== strtolower($user->email)) {
-            $rules['email'] = 'required|string|email|max:255|unique:users,email,' . $user->id;
+            $rules['email'] = 'required|string|email|max:255|unique:users,email,'.$user->id;
         }
 
         $validated = $request->validate($rules, $messages);
 
         // Update email on users table if changed
-        if (!empty($validated['email']) && strtolower($validated['email']) !== strtolower($user->email)) {
+        if (! empty($validated['email']) && strtolower($validated['email']) !== strtolower($user->email)) {
             $user->email = $validated['email'];
             $user->email_verified_at = null; // Re-verification required
             $user->save();
@@ -657,14 +667,25 @@ class AuthController extends Controller
         $student = $user->student;
         if ($user->role_id == 1 || $student) {
             $studentData = [];
-            if (isset($validated['first_name'])) $studentData['first_name'] = $validated['first_name'];
-            if (isset($validated['last_name'])) $studentData['last_name'] = $validated['last_name'];
-            if (isset($validated['address'])) $studentData['address'] = $validated['address'];
-            if (isset($validated['school_name'])) $studentData['school_name'] = $validated['school_name'];
-            if (isset($validated['contact_no'])) $studentData['contact_no'] = $validated['contact_no'];
-            elseif (isset($validated['phone'])) $studentData['contact_no'] = $validated['phone'];
+            if (isset($validated['first_name'])) {
+                $studentData['first_name'] = $validated['first_name'];
+            }
+            if (isset($validated['last_name'])) {
+                $studentData['last_name'] = $validated['last_name'];
+            }
+            if (isset($validated['address'])) {
+                $studentData['address'] = $validated['address'];
+            }
+            if (isset($validated['school_name'])) {
+                $studentData['school_name'] = $validated['school_name'];
+            }
+            if (isset($validated['contact_no'])) {
+                $studentData['contact_no'] = $validated['contact_no'];
+            } elseif (isset($validated['phone'])) {
+                $studentData['contact_no'] = $validated['phone'];
+            }
 
-            if (!empty($studentData)) {
+            if (! empty($studentData)) {
                 if ($student) {
                     $student->update($studentData);
                 } else {
@@ -678,14 +699,25 @@ class AuthController extends Controller
         $institution = $user->institution;
         if ($user->role_id == 2 || $institution) {
             $instData = [];
-            if (isset($validated['institution_name'])) $instData['institution_name'] = $validated['institution_name'];
-            if (isset($validated['first_name'])) $instData['first_name'] = $validated['first_name'];
-            if (isset($validated['last_name'])) $instData['last_name'] = $validated['last_name'];
-            if (isset($validated['address'])) $instData['address'] = $validated['address'];
-            if (isset($validated['contact_no'])) $instData['contact_no'] = $validated['contact_no'];
-            elseif (isset($validated['phone'])) $instData['contact_no'] = $validated['phone'];
+            if (isset($validated['institution_name'])) {
+                $instData['institution_name'] = $validated['institution_name'];
+            }
+            if (isset($validated['first_name'])) {
+                $instData['first_name'] = $validated['first_name'];
+            }
+            if (isset($validated['last_name'])) {
+                $instData['last_name'] = $validated['last_name'];
+            }
+            if (isset($validated['address'])) {
+                $instData['address'] = $validated['address'];
+            }
+            if (isset($validated['contact_no'])) {
+                $instData['contact_no'] = $validated['contact_no'];
+            } elseif (isset($validated['phone'])) {
+                $instData['contact_no'] = $validated['phone'];
+            }
 
-            if (!empty($instData)) {
+            if (! empty($instData)) {
                 if ($institution) {
                     $institution->update($instData);
                 } else {
@@ -700,7 +732,7 @@ class AuthController extends Controller
             'user' => [
                 'id' => $user->id,
                 'email' => $user->email,
-                'email_verified' => !is_null($user->email_verified_at),
+                'email_verified' => ! is_null($user->email_verified_at),
                 'phone' => $student?->contact_no ?? $institution?->contact_no,
                 'role_id' => $user->role_id,
                 'role' => $user->role_name,
@@ -718,7 +750,7 @@ class AuthController extends Controller
     public function changePassword(Request $request)
     {
         $user = $request->user();
-        if (!$user) {
+        if (! $user) {
             return response()->json(['message' => 'Unauthenticated'], 401);
         }
 
@@ -727,7 +759,7 @@ class AuthController extends Controller
             'new_password' => 'required|string|min:6',
         ]);
 
-        if (!Hash::check($validated['current_password'], $user->hash_password)) {
+        if (! Hash::check($validated['current_password'], $user->hash_password)) {
             return response()->json([
                 'message' => 'Current password does not match our records.',
             ], 422);
@@ -747,7 +779,7 @@ class AuthController extends Controller
     public function verifyEmail(Request $request)
     {
         $user = $request->user();
-        if (!$user) {
+        if (! $user) {
             return response()->json(['message' => 'Unauthenticated'], 401);
         }
 
@@ -798,5 +830,90 @@ class AuthController extends Controller
 
         // Send email immediately
         Mail::to($email)->send(new SendOtpMail($otp, $name));
+    }
+
+    // Handle sending the password reset link email.
+    public function forgotPassword(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'email' => 'required|email|exists:users,email',
+        ], ['email.exists' => 'No account found with this email address.']);
+
+        $user = User::where('email', $validated['email'])->first();
+
+        // Generate token
+        $token = Str::random(64);
+
+        // Save or update in password_reset_tokens table
+        DB::table('password_reset_tokens')->updateOrInsert(
+            ['email' => $validated['email']],
+            [
+                'token' => Hash::make($token),
+                'created_at' => Carbon::now(),
+            ]
+        );
+
+        // Build frontend reset url
+        $frontendUrl = env('FRONTEND_URL', 'http://localhost:5173');
+        $resetUrl = rtrim($frontendUrl, '/').'/#reset-password?token='.$token.'&email='.urlencode($validated['email']);
+
+        Mail::to($user->email)->send(new ResetPasswordMail($resetUrl, $user->display_name));
+
+        return response()->json([
+            'message' => 'Password reset link sent to your email address.',
+        ], 200);
+    }
+
+    // Reset password, verify token, and automatically log the user in.
+    public function resetPassword(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'email' => 'required|email|exists:users,email',
+            'token' => 'required|string',
+            'password' => 'required|string|min:8|confirmed',
+        ]);
+
+        $resetRecord = DB::table('password_reset_tokens')->where('email', $validated['email'])->first();
+
+        // Check existence and expiration 60mins
+        if (! $resetRecord || ! Hash::check($validated['token'], $resetRecord->token)) {
+            return response()->json(['message' => 'Invalid or expired password reset token.'], 422);
+        }
+
+        if (Carbon::parse($resetRecord->created_at)->addMinutes(60)->isPast()) {
+            DB::table('password_reset_tokens')->where('email', $validated['email'])->delete();
+
+            return response()->json(['message' => 'Password reset link has expired. Please request a new one.'], 422);
+        }
+
+        // Update user password and remove used token
+        $user = User::where('email', $validated['email'])->first();
+        $user->hash_password = Hash::make($validated['password']);
+        $user->save();
+
+        DB::table('password_reset_tokens')->where('email', $validated['email'])->delete();
+
+        // Load relationships and generate sanctum token for auto-login
+
+        $user->load(['role', 'student', 'institution', 'admin']);
+        $authToken = $user->createToken('auth_token')->plainTextToken;
+        $roleName = $user->role_name;
+
+        return response()->json([
+            'message' => 'Password has been reset successfully. Logging you in...',
+            'token' => $authToken,
+            'user' => [
+                'id' => $user->id,
+                'email' => $user->email,
+                'email_verified' => ! is_null($user->email_verified_at),
+                'phone' => $user->student?->contact_no ?? $user->institution?->contact_no,
+                'role_id' => $user->role_id,
+                'role' => $roleName,
+                'name' => $user->display_name,
+                'student' => $user->student,
+                'institution' => $user->institution,
+                'admin' => $user->admin,
+            ],
+        ], 200);
     }
 }
