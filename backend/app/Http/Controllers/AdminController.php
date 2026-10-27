@@ -1,15 +1,19 @@
 <?php
 
+declare(strict_types=1);
+
 namespace App\Http\Controllers;
 
+use App\Http\Resources\InstitutionResource;
+use App\Http\Resources\UniversityResource;
+use App\Mail\ApproveMail;
+use App\Mail\RejectMail;
 use App\Models\Course;
 use App\Models\Institution;
 use App\Models\University;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
-use App\Mail\ApproveMail;
-use App\Mail\RejectMail;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Str;
@@ -19,7 +23,7 @@ class AdminController extends Controller
     /**
      * Get system statistics for the admin dashboard.
      */
-    public function stats()
+    public function stats(): JsonResponse
     {
         return response()->json([
             'total_schools' => University::where('is_approved', true)->count(),
@@ -37,7 +41,7 @@ class AdminController extends Controller
     /**
      * List all pending institution verification requests (both new and appealed).
      */
-    public function pendingInstitutions(Request $request)
+    public function pendingInstitutions(Request $request): JsonResponse
     {
         $status = $request->query('status');
 
@@ -46,14 +50,14 @@ class AdminController extends Controller
 
         if ($status && $status !== 'all') {
             $query->where('status', $status);
-        } else if (!$status) {
+        } elseif (! $status) {
             // Default: show applications requiring admin action (pending registration or appealed)
             $query->whereIn('status', ['pending', 'appealed']);
         }
 
         $pending = $query->orderBy('institution_id', 'desc')->get();
 
-        return response()->json(['data' => $pending]);
+        return response()->json(['data' => InstitutionResource::collection($pending)]);
     }
 
     /**
@@ -62,7 +66,7 @@ class AdminController extends Controller
     public function approveInstitution(Request $request, int $id)
     {
         $institution = Institution::with('user')->find($id);
-        if (!$institution) {
+        if (! $institution) {
             return response()->json(['message' => 'Institution not found.'], 404);
         }
         if ($institution->is_approved) {
@@ -112,20 +116,20 @@ class AdminController extends Controller
         if ($institution->user?->email) {
             try {
                 Mail::to($institution->user->email)->send(new ApproveMail(
-                    trim($institution->first_name . ' ' . $institution->last_name?:'Institutional Representative'),
+                    trim($institution->first_name.' '.$institution->last_name ?: 'Institutional Representative'),
                     $institution->institution_name,
                     $institution->user->email,
-                    $institution->user->hash_password,
+                    // $institution->user->hash_password,
                 ));
                 $emailSent = true;
             } catch (\Throwable $e) {
-                Log::error('Failed to send approval email: ' . $e->getMessage());
+                Log::error('Failed to send approval email: '.$e->getMessage());
             }
         }
 
         return response()->json([
             'message' => "Institution '{$institution->institution_name}' has been approved successfully."
-                . ($emailSent ? ' Credentials were emailed.' : ' However, the credentials email could not be sent.'),
+                .($emailSent ? ' Credentials were emailed.' : ' However, the credentials email could not be sent.'),
             'email_sent' => $emailSent,
         ]);
     }
@@ -136,12 +140,12 @@ class AdminController extends Controller
     public function rejectInstitution(Request $request, int $id)
     {
         $institution = Institution::with('user')->find($id);
-        if (!$institution) {
+        if (! $institution) {
             return response()->json(['message' => 'Institution not found.'], 404);
         }
 
         $userEmail = $institution->user?->email;
-        $repName = trim(($institution->first_name ?? '') . ' ' . ($institution->last_name ?? '')) ?: 'Institutional Representative';
+        $repName = trim(($institution->first_name ?? '').' '.($institution->last_name ?? '')) ?: 'Institutional Representative';
         $schoolName = $institution->institution_name;
         $reason = $request->input('reason', 'Incomplete verification details, unconfirmed institutional affiliation, or duplicate records.');
 
@@ -155,7 +159,7 @@ class AdminController extends Controller
                 ));
                 $emailSent = true;
             } catch (\Throwable $e) {
-                Log::error('Failed to send rejection email: ' . $e->getMessage());
+                Log::error('Failed to send rejection email: '.$e->getMessage());
             }
         }
 
@@ -171,7 +175,7 @@ class AdminController extends Controller
 
             return response()->json([
                 'message' => "Institution '{$schoolName}' has been permanently deleted."
-                    . ($emailSent ? ' Rejection email was sent.' : ''),
+                    .($emailSent ? ' Rejection email was sent.' : ''),
                 'email_sent' => $emailSent,
             ]);
         }
@@ -191,7 +195,7 @@ class AdminController extends Controller
 
         return response()->json([
             'message' => "Institution '{$schoolName}' has been rejected."
-                . ($emailSent ? ' Rejection email was sent.' : ' However, the rejection email could not be sent.'),
+                .($emailSent ? ' Rejection email was sent.' : ' However, the rejection email could not be sent.'),
             'email_sent' => $emailSent,
             'institution' => $institution->fresh(),
         ]);
@@ -203,12 +207,12 @@ class AdminController extends Controller
     public function viewDocument(int $id)
     {
         $institution = Institution::find($id);
-        if (!$institution || !$institution->document_path) {
+        if (! $institution || ! $institution->document_path) {
             return response()->json(['message' => 'Document not found.'], 404);
         }
 
-        $path = storage_path('app/public/' . $institution->document_path);
-        if (!file_exists($path)) {
+        $path = storage_path('app/public/'.$institution->document_path);
+        if (! file_exists($path)) {
             return response()->json(['message' => 'Document file does not exist on storage.'], 404);
         }
 
@@ -216,7 +220,7 @@ class AdminController extends Controller
 
         return response()->file($path, [
             'Content-Type' => $mime,
-            'Content-Disposition' => 'inline; filename="' . ($institution->document_original_name ?: basename($path)) . '"',
+            'Content-Disposition' => 'inline; filename="'.($institution->document_original_name ?: basename($path)).'"',
         ]);
     }
 
@@ -227,12 +231,12 @@ class AdminController extends Controller
     {
         $institution = Institution::with('latestAppeal')->find($id);
         $appeal = $institution?->latestAppeal;
-        if (!$appeal || !$appeal->document_path) {
+        if (! $appeal || ! $appeal->document_path) {
             return response()->json(['message' => 'Appeal document not found.'], 404);
         }
 
-        $path = storage_path('app/public/' . $appeal->document_path);
-        if (!file_exists($path)) {
+        $path = storage_path('app/public/'.$appeal->document_path);
+        if (! file_exists($path)) {
             return response()->json(['message' => 'Appeal document file does not exist on storage.'], 404);
         }
 
@@ -240,7 +244,7 @@ class AdminController extends Controller
 
         return response()->file($path, [
             'Content-Type' => $mime,
-            'Content-Disposition' => 'inline; filename="' . ($appeal->document_original_name ?: basename($path)) . '"',
+            'Content-Disposition' => 'inline; filename="'.($appeal->document_original_name ?: basename($path)).'"',
         ]);
     }
 
@@ -250,7 +254,7 @@ class AdminController extends Controller
     public function updateUniversity(Request $request, int $id)
     {
         $university = University::find($id);
-        if (!$university) {
+        if (! $university) {
             return response()->json(['message' => 'University not found.'], 404);
         }
 
@@ -269,55 +273,62 @@ class AdminController extends Controller
 
         return response()->json([
             'message' => 'University details updated successfully.',
-            'data' => $university->fresh('courses.category')->toApiArray(),
+            'data' => (new UniversityResource($university->fresh('courses.category')))->resolve(),
         ]);
     }
 
-    //List all universities pending approval
-    public function pendingUniversities(){
-        $pending= University::with('institution.user:id,email')
-        ->where('is_approved', false)
-        ->where('status', 'pending')
-        ->orderBy('university_id', 'desc')
-        ->get();
+    /**
+     * List all universities pending approval.
+     */
+    public function pendingUniversities(): JsonResponse
+    {
+        $pending = University::with(['institution.user:id,email', 'courses.category'])
+            ->where('is_approved', false)
+            ->where('status', 'pending')
+            ->orderBy('university_id', 'desc')
+            ->get();
 
-        return response()->json(['data' => $pending]);
+        return response()->json(['data' => UniversityResource::collection($pending)]);
     }
 
-    //Approve pending univ
-
-    public function approvePendingUniversity(int $id){
+    /**
+     * Approve a pending university request.
+     */
+    public function approvePendingUniversity(int $id): JsonResponse
+    {
         $university = University::find($id);
-        if( !$university){
-            return response()->json(['message' => 'University not found.'],404);
+        if (! $university) {
+            return response()->json(['message' => 'University not found.'], 404);
         }
 
-        if($university->is_approved){
-            return response()->json(['message'=>'University is already approved.'],400);
+        if ($university->is_approved) {
+            return response()->json(['message' => 'University is already approved.'], 400);
         }
 
         $university->update([
             'is_approved' => true,
-            'status'=>'approved',
-            'rejection_reason'=>null,
+            'status' => 'approved',
+            'rejection_reason' => null,
         ]);
 
-        return response()->json(['message'=>"University '{$university->name}' has been approved successfully.",
-        'university'=> $university->fresh('courses.category')->toApiArray(),
-    ]);
-
+        return response()->json([
+            'message' => "University '{$university->name}' has been approved successfully.",
+            'university' => (new UniversityResource($university->fresh('courses.category')))->resolve(),
+        ]);
     }
 
-    //Reject Pending Univ Request
-
-    public function rejectPendingUniversity(Request $request, int $id){
+    /**
+     * Reject a pending university request.
+     */
+    public function rejectPendingUniversity(Request $request, int $id): JsonResponse
+    {
         $university = University::find($id);
 
-        if (!$university) {
-        return response()->json(['message' => 'University not found.'], 404);
+        if (! $university) {
+            return response()->json(['message' => 'University not found.'], 404);
         }
 
-        $reason = $request->input('reason','University information could not be verified.');
+        $reason = $request->input('reason', 'University information could not be verified.');
 
         $university->update([
             'is_approved' => false,
@@ -327,9 +338,7 @@ class AdminController extends Controller
 
         return response()->json([
             'message' => "University '{$university->name}' has been rejected.",
-            'university' => $university->toApiArray(),
+            'university' => (new UniversityResource($university))->resolve(),
         ]);
     }
-
-
 }

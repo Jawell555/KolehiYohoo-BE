@@ -11,7 +11,9 @@ class University extends Model
     use HasFactory;
 
     protected $table = 'universities';
+
     protected $primaryKey = 'university_id';
+
     public $timestamps = true;
 
     protected $fillable = [
@@ -30,9 +32,10 @@ class University extends Model
         'rejection_reason',
     ];
 
-    protected function casts():array{
-        return[
-            'is_approved'=> 'boolean',
+    protected function casts(): array
+    {
+        return [
+            'is_approved' => 'boolean',
         ];
     }
 
@@ -48,9 +51,10 @@ class University extends Model
     /**
      * Courses offered by this university (via the course_offerings pivot table).
      */
-public function updater(){
-    return $this->belongsTo(User::class, 'updated_by');
-}
+    public function updater()
+    {
+        return $this->belongsTo(User::class, 'updated_by');
+    }
 
     public function courses()
     {

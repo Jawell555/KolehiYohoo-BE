@@ -13,9 +13,9 @@ return new class extends Migration
     {
         Schema::table('universities', function (Blueprint $table) {
             $table->foreignId('updated_by')
-              ->nullable()
-              ->constrained('users')
-              ->nullOnDelete();
+                ->nullable()
+                ->constrained('users')
+                ->nullOnDelete();
         });
     }
 

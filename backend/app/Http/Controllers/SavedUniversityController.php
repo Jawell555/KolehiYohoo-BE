@@ -1,8 +1,12 @@
 <?php
 
+declare(strict_types=1);
+
 namespace App\Http\Controllers;
 
+use App\Http\Resources\UniversityResource;
 use App\Models\University;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 
@@ -11,10 +15,10 @@ class SavedUniversityController extends Controller
     /**
      * List the authenticated student's saved universities.
      */
-    public function index(Request $request)
+    public function index(Request $request): JsonResponse
     {
-        $student = $request->user()->student;
-        if (!$student) {
+        $student = $request->user()?->student;
+        if (! $student) {
             return response()->json(['data' => []]);
         }
 
@@ -25,24 +29,22 @@ class SavedUniversityController extends Controller
         $universities = University::withCount('courses')
             ->whereIn('university_id', $ids)
             ->orderBy('name')
-            ->get()
-            ->map(fn (University $u) => $u->toApiArray())
-            ->values();
+            ->get();
 
-        return response()->json(['data' => $universities]);
+        return response()->json(['data' => UniversityResource::collection($universities)]);
     }
 
     /**
      * Save a university for the authenticated student.
      */
-    public function store(Request $request, int $id)
+    public function store(Request $request, int $id): JsonResponse
     {
-        $student = $request->user()->student;
-        if (!$student) {
+        $student = $request->user()?->student;
+        if (! $student) {
             return response()->json(['message' => 'Only student accounts can save schools.'], 403);
         }
 
-        if (!University::whereKey($id)->exists()) {
+        if (! University::whereKey($id)->exists()) {
             return response()->json(['message' => 'University not found'], 404);
         }
 
@@ -57,10 +59,10 @@ class SavedUniversityController extends Controller
     /**
      * Remove a saved university for the authenticated student.
      */
-    public function destroy(Request $request, int $id)
+    public function destroy(Request $request, int $id): JsonResponse
     {
-        $student = $request->user()->student;
-        if (!$student) {
+        $student = $request->user()?->student;
+        if (! $student) {
             return response()->json(['message' => 'Only student accounts can save schools.'], 403);
         }
 

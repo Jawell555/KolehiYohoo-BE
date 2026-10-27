@@ -21,8 +21,7 @@ class RejectMail extends Mailable implements ShouldQueue
         public string $repName,
         public string $schoolName,
         public string $reason,
-    ) {
-    }
+    ) {}
 
     /**
      * Get the message envelope.

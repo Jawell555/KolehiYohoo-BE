@@ -1,4 +1,4 @@
-<?php 
+<?php
 
 namespace App\Http\Middleware;
 
@@ -11,16 +11,16 @@ class EnsureRole
     /**
      * Handle an incoming request.
      *
-     * @param  \Closure(\Illuminate\Http\Request): (\Symfony\Component\HttpFoundation\Response)  $next
-     * @param  string  ...$roles Allowed role names (e.g. 'admin', 'institution', 'student')
+     * @param  Closure(Request): (Response)  $next
+     * @param  string  ...$roles  Allowed role names (e.g. 'admin', 'institution', 'student')
      */
-
-    public function handle(Request $request, Closure $next, string ...$roles):Response{
+    public function handle(Request $request, Closure $next, string ...$roles): Response
+    {
         $user = $request->user();
 
-        if(!$user||!in_array($user->role_name, $roles, true)){
+        if (! $user || ! in_array($user->role_name, $roles, true)) {
             return response()->json([
-                'message'=> 'Unauthorized. You do not have permission to access this resource.' 
+                'message' => 'Unauthorized. You do not have permission to access this resource.',
             ], 403);
         }
 

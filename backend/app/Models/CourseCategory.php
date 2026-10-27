@@ -10,7 +10,9 @@ class CourseCategory extends Model
     use HasFactory;
 
     protected $table = 'course_categories';
+
     protected $primaryKey = 'category_id';
+
     public $timestamps = false;
 
     protected $fillable = [
