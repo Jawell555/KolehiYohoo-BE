@@ -117,6 +117,11 @@ class InstitutionPortalController extends Controller
     public function addCourse(Request $request): JsonResponse
     {
         $institution = $request->user()->institution;
+
+        if (! $institution || ! $institution->is_approved) {
+            return response()->json(['message' => 'Approved institution account required.'], 403);
+        }
+
         $validated = $request->validate([
             'course_id' => 'required|integer|exists:courses,course_id',
             'university_id' => 'nullable|integer',
@@ -146,6 +151,11 @@ class InstitutionPortalController extends Controller
     public function removeCourse(Request $request, int $courseId): JsonResponse
     {
         $institution = $request->user()->institution;
+
+        if (! $institution || ! $institution->is_approved) {
+            return response()->json(['message' => 'Approved institution account required.'], 403);
+        }
+
         $university = University::where('institution_id', $institution->institution_id)
             ->when($request->input('university_id') ?? $request->query('university_id'), fn ($query, $id) => $query->where('university_id', $id))
             ->firstOrFail();

@@ -18,7 +18,6 @@ Route::middleware('throttle:10,1')->group(function () {
     Route::post('/student/login', [AuthController::class, 'loginStudent']);
     Route::post('/institution/login', [AuthController::class, 'loginInstitution']);
     Route::post('/admin/login', [AuthController::class, 'loginAdmin']);
-    Route::post('/institutions/appeal', [AuthController::class, 'submitAppeal']);
     Route::post('/forgot-password', [AuthController::class, 'forgotPassword'])->middleware('throttle:3,1');
     Route::post('/reset-password', [AuthController::class, 'resetPassword'])->middleware('throttle:5,1');
 });
@@ -36,10 +35,12 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::post('/user/verify-email', [AuthController::class, 'verifyEmail']);
     Route::post('/logout', [AuthController::class, 'logout']);
 
-    // Saved Schools (students)
-    Route::get('/saved-universities', [SavedUniversityController::class, 'index']);
-    Route::post('/saved-universities/{id}', [SavedUniversityController::class, 'store'])->whereNumber('id');
-    Route::delete('/saved-universities/{id}', [SavedUniversityController::class, 'destroy'])->whereNumber('id');
+    // Saved Schools (students only)
+    Route::middleware('role:student')->group(function () {
+        Route::get('/saved-universities', [SavedUniversityController::class, 'index']);
+        Route::post('/saved-universities/{id}', [SavedUniversityController::class, 'store'])->whereNumber('id');
+        Route::delete('/saved-universities/{id}', [SavedUniversityController::class, 'destroy'])->whereNumber('id');
+    });
 
     // Admin Routes
     Route::middleware('role:admin')->prefix('admin')->group(function () {

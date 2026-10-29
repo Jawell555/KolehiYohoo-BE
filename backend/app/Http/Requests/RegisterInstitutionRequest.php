@@ -27,8 +27,8 @@ class RegisterInstitutionRequest extends FormRequest
             'rep_name' => ['nullable', 'string', 'max:255'],
             'first_name' => ['nullable', 'string', 'max:255'],
             'last_name' => ['nullable', 'string', 'max:255'],
-            'phone' => ['nullable', 'string', 'max:50'],
-            'contact_no' => ['nullable', 'string', 'max:50'],
+            'phone' => ['required', 'regex:/^09\d{9}$/'],
+            'contact_no' => ['nullable', 'regex:/^09\d{9}$/'],
             'address' => ['nullable', 'string', 'max:500'],
             'notes' => ['nullable', 'string', 'max:500'],
             'document' => ['required_without_all:proof_document,proof_file,file', 'file', 'mimes:pdf,png,jpg,jpeg', 'max:10240'],
@@ -50,6 +50,8 @@ class RegisterInstitutionRequest extends FormRequest
             'proof_file.max' => 'The proof document may not exceed 10MB in size.',
             'file.mimes' => 'The proof document must be a PDF, PNG, JPG, or JPEG file.',
             'file.max' => 'The proof document may not exceed 10MB in size.',
+            'phone.regex' => 'The phone number must be a valid 11-digit number.',
+            'contact_no.regex' => 'The phone number must be a valid 11-digit number.',
         ];
     }
 }
