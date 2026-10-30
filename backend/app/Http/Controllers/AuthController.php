@@ -96,7 +96,7 @@ class AuthController extends Controller
     public function resendOtp(Request $request): JsonResponse
     {
         $validated = $request->validate([
-            'email' => 'required|email',
+            'email' => 'required|string|email|max:255',
         ]);
 
         $this->otpService->resendOtp($validated['email']);
@@ -264,8 +264,8 @@ class AuthController extends Controller
     public function submitAppeal(Request $request): JsonResponse
     {
         $request->validate([
-            'email' => 'required_without:user_id|nullable|email',
-            'password' => 'required_without:user_id|nullable|string',
+            'email' => 'required_without:user_id|nullable|string|email|max:255',
+            'password' => 'required_without:user_id|nullable|string|max:64',
             'appeal_reason' => 'required_without:reason|nullable|string|min:5|max:2000',
             'reason' => 'nullable|string|min:5|max:2000',
             'document' => 'required_without_all:appeal_document,proof_document,file|file|mimes:pdf,png,jpg,jpeg|max:10240',

@@ -20,7 +20,7 @@ class VerifyOtpRequest extends FormRequest
     public function rules(): array
     {
         return [
-            'email' => ['required', 'email'],
+            'email' => ['required', 'string', 'email', 'max:255'],
             'otp' => ['required', 'string', 'size:6'],
         ];
     }

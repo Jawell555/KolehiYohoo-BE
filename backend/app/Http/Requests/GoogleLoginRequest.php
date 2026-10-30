@@ -20,7 +20,7 @@ class GoogleLoginRequest extends FormRequest
     public function rules(): array
     {
         return [
-            'credential' => ['required', 'string'],
+            'credential' => ['required', 'string', 'max:4096'],
         ];
     }
 }

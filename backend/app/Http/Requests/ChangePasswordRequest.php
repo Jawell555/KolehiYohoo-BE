@@ -20,8 +20,8 @@ class ChangePasswordRequest extends FormRequest
     public function rules(): array
     {
         return [
-            'current_password' => ['required', 'string'],
-            'new_password' => ['required', 'string', 'min:6'],
+            'current_password' => ['required', 'string', 'max:64'],
+            'new_password' => ['required', 'string', 'min:8', 'max:64'],
         ];
     }
 }

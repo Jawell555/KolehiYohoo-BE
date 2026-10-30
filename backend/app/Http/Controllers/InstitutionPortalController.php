@@ -84,12 +84,12 @@ class InstitutionPortalController extends Controller
 
         $validated = $request->validate([
             'university_id' => 'nullable|integer',
-            'name' => 'nullable|string|max:255',
-            'website' => 'nullable|string|max:255',
-            'address' => 'nullable|string|max:500',
-            'abbreviation' => 'nullable|string|max:50',
-            'institution_type' => 'nullable|string|max:100',
-            'graduate_programs' => 'nullable|string',
+            'name' => 'nullable|string|min:2|max:100',
+            'website' => 'nullable|string|max:120',
+            'address' => 'nullable|string|max:150',
+            'abbreviation' => 'nullable|string|max:15',
+            'institution_type' => 'nullable|string|max:50',
+            'graduate_programs' => 'nullable|string|max:2000',
             'latitude' => 'nullable|numeric|between:-90,90',
             'longitude' => 'nullable|numeric|between:-180,180',
             'course_ids' => 'nullable|array',
@@ -297,12 +297,12 @@ class InstitutionPortalController extends Controller
         }
 
         $validated = $request->validate([
-            'name' => 'required|string|max:255',
-            'abbreviation' => 'nullable|string|max:50',
-            'institution_type' => 'required|string|max:100',
-            'address' => 'nullable|string|max:500',
-            'website' => 'nullable|string|max:255',
-            'graduate_programs' => 'nullable|string',
+            'name' => 'required|string|min:2|max:100',
+            'abbreviation' => 'nullable|string|max:15',
+            'institution_type' => 'required|string|max:50',
+            'address' => 'nullable|string|max:150',
+            'website' => 'nullable|string|max:120',
+            'graduate_programs' => 'nullable|string|max:2000',
             'latitude' => 'nullable|numeric|between:-90,90',
             'longitude' => 'nullable|numeric|between:-180,180',
             'course_ids' => 'nullable|array',
