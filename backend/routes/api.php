@@ -4,6 +4,7 @@ use App\Http\Controllers\AdminController;
 use App\Http\Controllers\AuthController;
 use App\Http\Controllers\CourseController;
 use App\Http\Controllers\InstitutionPortalController;
+use App\Http\Controllers\ReviewController;
 use App\Http\Controllers\SavedUniversityController;
 use App\Http\Controllers\UniversityController;
 use Illuminate\Support\Facades\Route;
@@ -28,6 +29,11 @@ Route::get('/universities', [UniversityController::class, 'index']);
 Route::get('/universities/{id}', [UniversityController::class, 'show'])->whereNumber('id');
 Route::get('/courses', [CourseController::class, 'index']);
 
+// Reviews Routes
+Route::get('/universities/{id}/reviews', [ReviewController::class, 'index'])->whereNumber('id');
+Route::post('/universities/{id}/reviews', [ReviewController::class, 'store'])->whereNumber('id');
+Route::post('/reviews/{id}/helpful', [ReviewController::class, 'helpful'])->whereNumber('id');
+
 // Authenticated Routes
 Route::middleware('auth:sanctum')->group(function () {
     Route::get('/user', [AuthController::class, 'me']);
@@ -50,6 +56,8 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::get('/institutions/{id}/document', [AdminController::class, 'viewDocument'])->whereNumber('id');
         Route::get('/institutions/{id}/appeal-document', [AdminController::class, 'viewAppealDocument'])->whereNumber('id');
         Route::put('/universities/{id}', [AdminController::class, 'updateUniversity'])->whereNumber('id');
+        Route::post('/universities/{id}/sync-reviews', [ReviewController::class, 'syncReviews'])->whereNumber('id');
+        Route::post('/sync-all-reviews', [ReviewController::class, 'syncAllReviews']);
         Route::get('/pending-universities', [AdminController::class, 'pendingUniversities']);
         Route::patch('/universities/{id}/approve', [AdminController::class, 'approvePendingUniversity'])->whereNumber('id');
         Route::match(['patch', 'delete'], '/universities/{id}/reject', [AdminController::class, 'rejectPendingUniversity'])->whereNumber('id');

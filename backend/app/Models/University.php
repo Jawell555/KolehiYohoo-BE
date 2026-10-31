@@ -11,7 +11,9 @@ class University extends Model
     use HasFactory;
 
     protected $table = 'universities';
+
     protected $primaryKey = 'university_id';
+
     public $timestamps = true;
 
     protected $fillable = [
@@ -30,9 +32,10 @@ class University extends Model
         'rejection_reason',
     ];
 
-    protected function casts():array{
-        return[
-            'is_approved'=> 'boolean',
+    protected function casts(): array
+    {
+        return [
+            'is_approved' => 'boolean',
         ];
     }
 
@@ -48,9 +51,10 @@ class University extends Model
     /**
      * Courses offered by this university (via the course_offerings pivot table).
      */
-public function updater(){
-    return $this->belongsTo(User::class, 'updated_by');
-}
+    public function updater()
+    {
+        return $this->belongsTo(User::class, 'updated_by');
+    }
 
     public function courses()
     {
@@ -60,6 +64,11 @@ public function updater(){
     public function institution()
     {
         return $this->belongsTo(Institution::class, 'institution_id', 'institution_id');
+    }
+
+    public function reviews()
+    {
+        return $this->hasMany(Review::class, 'university_id', 'university_id');
     }
 
     /**
@@ -86,6 +95,7 @@ public function updater(){
             'created_at' => $this->created_at?->toISOString(),
             'updated_at' => $this->updated_at?->toISOString(),
             'courses_count' => $this->courses_count ?? ($this->relationLoaded('courses') ? $courses->count() : 0),
+            'reviews_count' => $this->reviews_count ?? ($this->relationLoaded('reviews') ? $this->reviews->count() : 0),
             'courses' => $courses->map(fn (Course $c) => $c->toApiArray())->all(),
             'is_approved' => (bool) $this->is_approved,
             'status' => $this->status ?? ($this->is_approved ? 'approved' : 'pending'),

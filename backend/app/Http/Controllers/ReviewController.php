@@ -1,0 +1,230 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Http\Controllers;
+
+use App\Http\Requests\StoreReviewRequest;
+use App\Models\Review;
+use App\Models\University;
+use App\Services\RedditReviewService;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
+
+class ReviewController extends Controller
+{
+    /**
+     * List all approved reviews for a university.
+     */
+    public function index(Request $request, int $id): JsonResponse
+    {
+        $university = University::where('is_approved', true)->find($id);
+
+        if (! $university) {
+            return response()->json(['message' => 'University not found'], 404);
+        }
+
+        $query = Review::query()
+            ->where('university_id', $id)
+            ->where('is_approved', true);
+
+        $sentiment = strtolower(trim((string) $request->query('sentiment', '')));
+        if (in_array($sentiment, ['positive', 'constructive'], true)) {
+            $query->where('sentiment', $sentiment);
+        }
+
+        $tag = trim((string) $request->query('tag', ''));
+        if ($tag !== '') {
+            $query->whereJsonContains('tags', $tag);
+        }
+
+        $sort = strtolower(trim((string) $request->query('sort', 'newest')));
+        if ($sort === 'helpful') {
+            $query->orderByDesc('helpful_count')->orderByDesc('created_at');
+        } else {
+            $query->orderByDesc('created_at');
+        }
+
+        $reviews = $query->get();
+
+        $userId = auth('sanctum')->id() ?? $request->user()?->id;
+        $votedMap = [];
+        if ($userId && $reviews->isNotEmpty()) {
+            $reviewIds = $reviews->pluck('review_id')->all();
+            $votedMap = DB::table('review_helpful_votes')
+                ->where('user_id', $userId)
+                ->whereIn('review_id', $reviewIds)
+                ->pluck('review_id')
+                ->flip()
+                ->all();
+        }
+
+        $data = $reviews->map(fn (Review $r): array => $r->toApiArray(isset($votedMap[$r->review_id])))->all();
+
+        return response()->json([
+            'data' => $data,
+        ]);
+    }
+
+    /**
+     * Submit an anonymous student review for a university.
+     */
+    public function store(StoreReviewRequest $request, int $id): JsonResponse
+    {
+        $university = University::where('is_approved', true)->find($id);
+
+        if (! $university) {
+            return response()->json(['message' => 'University not found'], 404);
+        }
+
+        $studentId = $request->user()?->student?->student_id;
+
+        /** @var Review $review */
+        $review = Review::create([
+            'university_id' => $id,
+            'student_id' => $studentId,
+            'title' => $request->validated('title'),
+            'content' => $request->validated('content'),
+            'sentiment' => $request->validated('sentiment'),
+            'author_role' => $request->validated('author_role') ?: 'Anonymous Student',
+            'academic_program' => $request->validated('academic_program'),
+            'year_level' => $request->validated('year_level'),
+            'tags' => $request->validated('tags') ?: [],
+            'helpful_count' => 0,
+            'source' => 'platform',
+            'is_approved' => true,
+        ]);
+
+        return response()->json([
+            'message' => 'Review submitted successfully',
+            'data' => $review->toApiArray(),
+        ], 201);
+    }
+
+    /**
+     * Toggle the helpful vote for a review with the review_helpful_votes table.
+     */
+    public function helpful(Request $request, int $id): JsonResponse
+    {
+        $review = Review::find($id);
+
+        if (! $review) {
+            return response()->json(['message' => 'Review not found'], 404);
+        }
+
+        $userId = auth('sanctum')->id() ?? $request->user()?->id;
+
+        if ($userId) {
+            $existing = DB::table('review_helpful_votes')
+                ->where('review_id', $id)
+                ->where('user_id', $userId)
+                ->first();
+
+            if ($existing) {
+                DB::table('review_helpful_votes')
+                    ->where('review_id', $id)
+                    ->where('user_id', $userId)
+                    ->delete();
+
+                $newCount = max(0, (int) $review->helpful_count - 1);
+                $review->update(['helpful_count' => $newCount]);
+
+                return response()->json([
+                    'message' => 'Vote removed',
+                    'helpful_count' => $newCount,
+                    'userHasVoted' => false,
+                ]);
+            }
+
+            DB::table('review_helpful_votes')->insert([
+                'review_id' => $id,
+                'user_id' => $userId,
+                'created_at' => now(),
+            ]);
+
+            $newCount = (int) $review->helpful_count + 1;
+            $review->update(['helpful_count' => $newCount]);
+
+            return response()->json([
+                'message' => 'Vote recorded',
+                'helpful_count' => $newCount,
+                'userHasVoted' => true,
+            ]);
+        }
+
+        // Guest fallback (when not logged in)
+        $review->increment('helpful_count');
+
+        return response()->json([
+            'message' => 'Feedback received',
+            'helpful_count' => (int) $review->fresh()->helpful_count,
+            'userHasVoted' => true,
+        ]);
+    }
+
+    /**
+     * Admin action: Sync Reddit reviews for a single university.
+     */
+    public function syncReviews(int $id, RedditReviewService $service): JsonResponse
+    {
+        $university = University::where('is_approved', true)->find($id);
+
+        if (! $university) {
+            return response()->json(['message' => 'University not found'], 404);
+        }
+
+        try {
+            $saved = $service->syncUniversityReviews($university);
+
+            return response()->json([
+                'message' => 'Successfully synced '.count($saved)." reviews for {$university->name}",
+                'count' => count($saved),
+                'data' => array_map(fn (Review $r): array => $r->toApiArray(), $saved),
+            ]);
+        } catch (\Throwable $e) {
+            $statusCode = str_contains($e->getMessage(), '429') || str_contains($e->getMessage(), 'limit') ? 429 : 500;
+
+            return response()->json([
+                'message' => $e->getMessage(),
+            ], $statusCode);
+        }
+    }
+
+    /**
+     * Admin action: Sync Reddit reviews for all approved universities.
+     */
+    public function syncAllReviews(RedditReviewService $service): JsonResponse
+    {
+        $universities = University::where('is_approved', true)->get();
+        $totalSynced = 0;
+        $failedCount = 0;
+        $lastError = '';
+
+        foreach ($universities as $u) {
+            try {
+                $saved = $service->syncUniversityReviews($u);
+                $totalSynced += count($saved);
+                usleep(1500000); // 1.5s delay to stay comfortably under API rate limits
+            } catch (\Throwable $e) {
+                $failedCount++;
+                $lastError = $e->getMessage();
+                Log::error("Failed to sync reviews for {$u->name}: ".$e->getMessage());
+
+                // If hard limit reached, break early to avoid burning attempts
+                if (str_contains($e->getMessage(), '429') || str_contains($e->getMessage(), 'limit')) {
+                    return response()->json([
+                        'message' => "Sync paused: {$e->getMessage()} ({$totalSynced} reviews synced before limit).",
+                        'total_reviews' => $totalSynced,
+                    ], 429);
+                }
+            }
+        }
+
+        return response()->json([
+            'message' => "Successfully synced reviews for {$universities->count()} universities ({$totalSynced} total reviews).",
+            'total_reviews' => $totalSynced,
+        ]);
+    }
+}
