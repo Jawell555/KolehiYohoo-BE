@@ -10,7 +10,9 @@ class Institution extends Model
     use HasFactory;
 
     protected $table = 'institutions';
+
     protected $primaryKey = 'institution_id';
+
     public $timestamps = true;
 
     protected $fillable = [
@@ -47,11 +49,11 @@ class Institution extends Model
 
     public function getDocumentUrlAttribute(): ?string
     {
-        if (!$this->document_path) {
+        if (! $this->document_path) {
             return null;
         }
 
-        return url('storage/' . $this->document_path);
+        return url('storage/'.$this->document_path);
     }
 
     public function getAppealDocumentUrlAttribute(): ?string

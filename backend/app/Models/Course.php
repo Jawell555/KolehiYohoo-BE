@@ -10,7 +10,9 @@ class Course extends Model
     use HasFactory;
 
     protected $table = 'courses';
+
     protected $primaryKey = 'course_id';
+
     public $timestamps = false;
 
     protected $fillable = [
@@ -97,7 +99,7 @@ class Course extends Model
         foreach ($prefixes as $short => $long) {
             if (str_starts_with($lower, $short)) {
                 $rest = substr($q, strlen($short));
-                $patterns[] = $long . $rest;
+                $patterns[] = $long.$rest;
                 // Also match the bare subject, e.g. "Computer Science"
                 $patterns[] = $rest;
                 break;

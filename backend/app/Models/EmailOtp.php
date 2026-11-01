@@ -4,7 +4,8 @@ namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
 
-class EmailOtp extends Model {
+class EmailOtp extends Model
+{
     protected $fillable = [
         'email',
         'otp',
@@ -16,5 +17,4 @@ class EmailOtp extends Model {
         'payload' => 'array',
         'expires_at' => 'datetime',
     ];
-
 }

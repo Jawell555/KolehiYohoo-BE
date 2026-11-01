@@ -79,7 +79,8 @@ class User extends Authenticatable
     {
         $role = $this->role_name;
         if ($role === 'student' && $this->student) {
-            $name = trim(($this->student->first_name ?? '') . ' ' . ($this->student->last_name ?? ''));
+            $name = trim(($this->student->first_name ?? '').' '.($this->student->last_name ?? ''));
+
             return $name ?: $this->email;
         }
 
