@@ -32,6 +32,8 @@ class Review extends Model
         'source',
         'source_url',
         'is_approved',
+        'created_at',
+        'updated_at',
     ];
 
     /**

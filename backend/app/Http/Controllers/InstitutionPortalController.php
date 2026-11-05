@@ -100,8 +100,70 @@ class InstitutionPortalController extends Controller
 
         $updateData = collect($validated)->except(['university_id', 'course_ids'])->toArray();
 
-        // Updating Automatically Triggers Updated_at Timestamp
-        $university->update($updateData);
+        // If the university is already approved and live:
+        if ($university->is_approved) {
+            // Institution type updates immediately and does not require administrator approval
+            if (array_key_exists('institution_type', $validated) && $validated['institution_type'] !== null) {
+                $university->institution_type = $validated['institution_type'];
+            }
+
+            // Check if any approval-required fields have changed
+            $approvalFields = ['name', 'website', 'address', 'abbreviation', 'cover_image_url', 'graduate_programs', 'latitude', 'longitude'];
+            $pendingChanges = [];
+
+            foreach ($approvalFields as $field) {
+                if (array_key_exists($field, $validated)) {
+                    $currentVal = (string) ($university->{$field} ?? '');
+                    $newVal = (string) ($validated[$field] ?? '');
+                    if ($currentVal !== $newVal) {
+                        $pendingChanges[$field] = $validated[$field];
+                    }
+                }
+            }
+
+            if (array_key_exists('course_ids', $validated) && is_array($validated['course_ids'])) {
+                $currentCourseIds = $university->courses()->pluck('courses.course_id')->map(fn ($id) => (int) $id)->sort()->values()->all();
+                $newCourseIds = collect($validated['course_ids'])->map(fn ($id) => (int) $id)->sort()->values()->all();
+                if ($currentCourseIds !== $newCourseIds) {
+                    $pendingChanges['course_ids'] = $validated['course_ids'];
+                }
+            }
+
+            if ($university->isDirty()) {
+                $university->updated_by = $request->user()->id;
+                $university->save();
+            }
+
+            // If no approval-required fields changed, return immediately without queueing pending_edit
+            if (empty($pendingChanges)) {
+                return response()->json([
+                    'message' => 'School profile updated successfully.',
+                    'university' => (new UniversityResource($university->fresh('courses.category')))->resolve(),
+                ]);
+            }
+
+            // Otherwise, queue approval-requiring changes for admin review
+            $pendingPayload = array_merge($pendingChanges, [
+                'submitted_at' => now()->toISOString(),
+            ]);
+
+            $university->update([
+                'pending_edit' => $pendingPayload,
+                'edit_status' => 'pending',
+                'edit_rejection_reason' => null,
+                'updated_by' => $request->user()->id,
+            ]);
+
+            return response()->json([
+                'message' => 'University edit request submitted successfully and queued for administrator approval.',
+                'university' => (new UniversityResource($university->fresh('courses.category')))->resolve(),
+            ]);
+        }
+
+        // If the university is not yet approved (still a pending creation), update directly:
+        $university->update(array_merge($updateData, [
+            'updated_by' => $request->user()->id,
+        ]));
 
         if (array_key_exists('course_ids', $validated) && is_array($validated['course_ids'])) {
             $university->courses()->sync($validated['course_ids']);

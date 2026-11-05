@@ -31,12 +31,16 @@ class University extends Model
         'is_approved',
         'status',
         'rejection_reason',
+        'pending_edit',
+        'edit_status',
+        'edit_rejection_reason',
     ];
 
     protected function casts(): array
     {
         return [
             'is_approved' => 'boolean',
+            'pending_edit' => 'array',
         ];
     }
 
@@ -81,6 +85,14 @@ class University extends Model
             ? $this->courses->sortBy('course_name', SORT_NATURAL | SORT_FLAG_CASE)->values()
             : collect();
 
+        $requestType = $this->edit_status === 'pending'
+            ? 'edit'
+            : (! $this->is_approved && $this->status === 'pending' ? 'new' : null);
+
+        $requestTypeLabel = $this->edit_status === 'pending'
+            ? 'Edit University'
+            : (! $this->is_approved && $this->status === 'pending' ? 'Application' : null);
+
         return [
             'id' => $this->university_id,
             'institution_id' => $this->institution_id,
@@ -102,6 +114,11 @@ class University extends Model
             'is_approved' => (bool) $this->is_approved,
             'status' => $this->status ?? ($this->is_approved ? 'approved' : 'pending'),
             'rejection_reason' => $this->rejection_reason,
+            'pending_edit' => $this->pending_edit,
+            'edit_status' => $this->edit_status,
+            'edit_rejection_reason' => $this->edit_rejection_reason,
+            'request_type' => $requestType,
+            'request_type_label' => $requestTypeLabel,
         ];
     }
 }

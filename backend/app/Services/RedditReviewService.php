@@ -156,16 +156,22 @@ class RedditReviewService
 
         $compiledSnippets = [];
         $validUrls = [];
+        $urlDateMap = [];
         foreach ($discussions as $index => $item) {
             $title = trim((string) ($item['title'] ?? ''));
             $content = trim((string) ($item['content'] ?? ''));
             $url = trim((string) ($item['url'] ?? ''));
+            $pubDate = trim((string) ($item['published_date'] ?? $item['publishedDate'] ?? ''));
 
             if ($url !== '') {
                 $validUrls[] = $url;
+                if ($pubDate !== '') {
+                    $urlDateMap[$url] = $pubDate;
+                }
             }
 
-            $compiledSnippets[] = "[POST #{$index}]\nURL: {$url}\nTitle: {$title}\nDiscussion: {$content}";
+            $dateHeader = $pubDate !== '' ? "Published Date: {$pubDate}\n" : '';
+            $compiledSnippets[] = "[POST #{$index}]\nURL: {$url}\n{$dateHeader}Title: {$title}\nDiscussion: {$content}";
         }
 
         $rawDiscussions = implode("\n\n---\n\n", $compiledSnippets);
@@ -190,7 +196,8 @@ CRITICAL INTEGRITY RULES:
 5. AUTHOR ROLE: Set to "Anonymous Student" or "Anonymous Alumnus". Never include Reddit usernames or handles.
 6. SENTIMENT: Classify strictly as "positive" or "constructive".
 7. TAGS: Choose 2-3 accurate tags from ["Academics", "Faculty", "Facilities", "Campus Life", "Administration", "Workload", "Organizations", "Enrollment", "Commute", "Dorm & Living"].
-8. Return JSON ONLY with key "reviews".
+8. POST DATE: Extract or preserve the discussion's post date into "posted_at" in YYYY-MM-DD or ISO 8601 format (e.g. "2024-03-15"). If Published Date is in the snippet header, use it; if text mentions relative time (e.g. 'posted 1 year ago'), approximate the date; otherwise null.
+9. Return JSON ONLY with key "reviews".
 EOT;
 
         $userPrompt = <<<EOT
@@ -212,7 +219,8 @@ Respond ONLY with valid JSON in this structure:
       "academic_program": null,
       "year_level": null,
       "tags": ["Academics", "Faculty"],
-      "source_url": "https://www.reddit.com/r/..."
+      "source_url": "https://www.reddit.com/r/...",
+      "posted_at": "2024-03-15"
     }
   ]
 }
@@ -274,10 +282,78 @@ EOT;
                 continue;
             }
 
+            // Fallback to urlDateMap or estimate from Reddit URL if posted_at was not returned
+            if (empty($rev['posted_at'])) {
+                if (isset($urlDateMap[$url])) {
+                    $rev['posted_at'] = $urlDateMap[$url];
+                } else {
+                    $estimated = $this->estimateDateFromRedditUrl($url);
+                    if ($estimated) {
+                        $rev['posted_at'] = $estimated->toDateString();
+                    }
+                }
+            }
+
             $verifiedReviews[] = $rev;
         }
 
         return $verifiedReviews;
+    }
+
+    /**
+     * Chronologically estimate the creation date of a Reddit discussion post based on its canonical base-36 ID.
+     */
+    public function estimateDateFromRedditUrl(?string $url): ?Carbon
+    {
+        if (! $url || ! preg_match('#/comments/([a-z0-9]+)#i', $url, $matches)) {
+            return null;
+        }
+
+        $base36Id = strtolower($matches[1]);
+        $dec = (int) base_convert($base36Id, 36, 10);
+        if ($dec <= 0) {
+            return null;
+        }
+
+        // Bounding anchors of Reddit post ID progression (approximate Jan 1 of each year)
+        $anchors = [
+            ['dec' => (int) base_convert('b80000', 36, 10), 'ts' => 1546300800],   // 2019-01-01
+            ['dec' => (int) base_convert('ei0000', 36, 10), 'ts' => 1577836800],   // 2020-01-01
+            ['dec' => (int) base_convert('ko0000', 36, 10), 'ts' => 1609459200],   // 2021-01-01
+            ['dec' => (int) base_convert('ru0000', 36, 10), 'ts' => 1640995200],   // 2022-01-01
+            ['dec' => (int) base_convert('1000000', 36, 10), 'ts' => 1672531200],  // 2023-01-01
+            ['dec' => (int) base_convert('18w0000', 36, 10), 'ts' => 1704067200],  // 2024-01-01
+            ['dec' => (int) base_convert('1h00000', 36, 10), 'ts' => 1735689600],  // 2025-01-01
+        ];
+
+        for ($i = 0; $i < count($anchors) - 1; $i++) {
+            $a1 = $anchors[$i];
+            $a2 = $anchors[$i + 1];
+            if ($dec >= $a1['dec'] && $dec <= $a2['dec']) {
+                $ratio = ($dec - $a1['dec']) / max(1, ($a2['dec'] - $a1['dec']));
+                $ts = (int) ($a1['ts'] + $ratio * ($a2['ts'] - $a1['ts']));
+
+                return Carbon::createFromTimestampUTC($ts);
+            }
+        }
+
+        if ($dec > end($anchors)['dec']) {
+            $last = end($anchors);
+            $secondLast = $anchors[count($anchors) - 2];
+            $rate = ($last['dec'] - $secondLast['dec']) / max(1, ($last['ts'] - $secondLast['ts']));
+            $ts = (int) ($last['ts'] + ($dec - $last['dec']) / max(1, $rate));
+            $ts = min($ts, Carbon::now()->timestamp);
+
+            return Carbon::createFromTimestampUTC($ts);
+        }
+
+        $first = $anchors[0];
+        $second = $anchors[1];
+        $rate = ($second['dec'] - $first['dec']) / max(1, ($second['ts'] - $first['ts']));
+        $ts = (int) ($first['ts'] - ($first['dec'] - $dec) / max(1, $rate));
+        $ts = max($ts, Carbon::create(2005, 1, 1)->timestamp);
+
+        return Carbon::createFromTimestampUTC($ts);
     }
 
     /**
@@ -370,6 +446,24 @@ EOT;
                 ? (string) $item['academic_program']
                 : null;
 
+            $postDate = null;
+            if (! empty($item['posted_at'])) {
+                try {
+                    $parsed = Carbon::parse((string) $item['posted_at']);
+                    if ($parsed->year >= 2005 && $parsed->year <= Carbon::now()->year + 1) {
+                        $postDate = $parsed->isFuture() ? Carbon::now() : $parsed;
+                    }
+                } catch (\Throwable $e) {
+                    // Fall back
+                }
+            }
+
+            if (! $postDate && $sourceUrl) {
+                $postDate = $this->estimateDateFromRedditUrl($sourceUrl);
+            }
+
+            $reviewTimestamp = $postDate ?? $now;
+
             $created = Review::create([
                 'university_id' => $university->university_id,
                 'title' => $title,
@@ -383,6 +477,8 @@ EOT;
                 'source' => 'reddit',
                 'source_url' => $sourceUrl,
                 'is_approved' => true,
+                'created_at' => $reviewTimestamp,
+                'updated_at' => $reviewTimestamp,
             ]);
 
             $createdReviews[] = $created;

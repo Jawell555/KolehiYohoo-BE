@@ -55,7 +55,7 @@ class AdminController extends Controller
             $query->whereIn('status', ['pending', 'appealed']);
         }
 
-        $pending = $query->orderBy('institution_id', 'desc')->get();
+        $pending = $query->orderBy('institution_id', 'asc')->get();
 
         return response()->json(['data' => InstitutionResource::collection($pending)]);
     }
@@ -254,7 +254,7 @@ class AdminController extends Controller
     /**
      * Update school / university details.
      */
-    public function updateUniversity(Request $request, int $id)
+    public function updateUniversity(Request $request, int $id): JsonResponse
     {
         $university = University::find($id);
         if (! $university) {
@@ -282,21 +282,49 @@ class AdminController extends Controller
     }
 
     /**
-     * List all universities pending approval.
+     * List all universities pending approval (new creations and proposed edits).
      */
     public function pendingUniversities(): JsonResponse
     {
         $pending = University::with(['institution.user:id,email', 'courses.category'])
-            ->where('is_approved', false)
-            ->where('status', 'pending')
-            ->orderBy('university_id', 'desc')
+            ->where(function ($query) {
+                $query->where(function ($q) {
+                    $q->where('is_approved', false)
+                        ->where('status', 'pending');
+                })->orWhere(function ($q) {
+                    $q->where('is_approved', true)
+                        ->where('edit_status', 'pending')
+                        ->whereNotNull('pending_edit');
+                });
+            })
+            ->orderBy('updated_at', 'asc')
             ->get();
+
+        $allCourseIds = $pending->pluck('pending_edit.course_ids')
+            ->flatten()
+            ->filter()
+            ->unique()
+            ->values();
+
+        if ($allCourseIds->isNotEmpty()) {
+            $coursesById = Course::with('category')
+                ->whereIn('course_id', $allCourseIds)
+                ->get()
+                ->keyBy('course_id');
+
+            foreach ($pending as $university) {
+                $courseIds = $university->pending_edit['course_ids'] ?? [];
+                if (! empty($courseIds)) {
+                    $university->setRelation('proposedCourses', $coursesById->only($courseIds)->values());
+                }
+            }
+        }
 
         return response()->json(['data' => UniversityResource::collection($pending)]);
     }
 
     /**
-     * Approve a pending university request.
+     * Approve a pending university request (either new university or proposed edit).
      */
     public function approvePendingUniversity(int $id): JsonResponse
     {
@@ -305,24 +333,47 @@ class AdminController extends Controller
             return response()->json(['message' => 'University not found.'], 404);
         }
 
-        if ($university->is_approved) {
-            return response()->json(['message' => 'University is already approved.'], 400);
+        // Case 1: Edit University Request
+        if ($university->edit_status === 'pending' && ! empty($university->pending_edit)) {
+            $changes = $university->pending_edit;
+
+            if (isset($changes['course_ids']) && is_array($changes['course_ids'])) {
+                $university->courses()->sync($changes['course_ids']);
+                unset($changes['course_ids']);
+            }
+            unset($changes['submitted_at']);
+
+            $university->update(array_merge($changes, [
+                'edit_status' => 'approved',
+                'pending_edit' => null,
+                'edit_rejection_reason' => null,
+            ]));
+
+            return response()->json([
+                'message' => "Edit request for university '{$university->name}' has been approved successfully.",
+                'university' => (new UniversityResource($university->fresh('courses.category')))->resolve(),
+            ]);
         }
 
-        $university->update([
-            'is_approved' => true,
-            'status' => 'approved',
-            'rejection_reason' => null,
-        ]);
+        // Case 2: New University Submission
+        if (! $university->is_approved && $university->status === 'pending') {
+            $university->update([
+                'is_approved' => true,
+                'status' => 'approved',
+                'rejection_reason' => null,
+            ]);
 
-        return response()->json([
-            'message' => "University '{$university->name}' has been approved successfully.",
-            'university' => (new UniversityResource($university->fresh('courses.category')))->resolve(),
-        ]);
+            return response()->json([
+                'message' => "University '{$university->name}' has been approved successfully.",
+                'university' => (new UniversityResource($university->fresh('courses.category')))->resolve(),
+            ]);
+        }
+
+        return response()->json(['message' => 'This university does not have a pending approval request.'], 400);
     }
 
     /**
-     * Reject a pending university request.
+     * Reject a pending university request (either new university or proposed edit).
      */
     public function rejectPendingUniversity(Request $request, int $id): JsonResponse
     {
@@ -336,17 +387,36 @@ class AdminController extends Controller
             'reason' => 'nullable|string|min:5|max:1000',
         ]);
 
-        $reason = $validated['reason'] ?? 'University information could not be verified.';
+        $reason = $validated['reason'] ?? 'Submitted university information could not be verified.';
 
-        $university->update([
-            'is_approved' => false,
-            'status' => 'rejected',
-            'rejection_reason' => $reason,
-        ]);
+        // Case 1: Edit University Request
+        if ($university->edit_status === 'pending' && ! empty($university->pending_edit)) {
+            $university->update([
+                'edit_status' => 'rejected',
+                'pending_edit' => null,
+                'edit_rejection_reason' => $reason,
+            ]);
 
-        return response()->json([
-            'message' => "University '{$university->name}' has been rejected.",
-            'university' => (new UniversityResource($university))->resolve(),
-        ]);
+            return response()->json([
+                'message' => "Edit request for university '{$university->name}' has been declined.",
+                'university' => (new UniversityResource($university->fresh('courses.category')))->resolve(),
+            ]);
+        }
+
+        // Case 2: New University Submission
+        if (! $university->is_approved && $university->status === 'pending') {
+            $university->update([
+                'is_approved' => false,
+                'status' => 'rejected',
+                'rejection_reason' => $reason,
+            ]);
+
+            return response()->json([
+                'message' => "University '{$university->name}' has been rejected.",
+                'university' => (new UniversityResource($university->fresh('courses.category')))->resolve(),
+            ]);
+        }
+
+        return response()->json(['message' => 'This university does not have a pending approval request.'], 400);
     }
 }
