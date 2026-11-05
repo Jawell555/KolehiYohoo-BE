@@ -22,8 +22,7 @@ class ApproveMail extends Mailable implements ShouldQueue
         public string $schoolName,
         public string $email,
         // public string $temp_password,
-    ) {
-    }
+    ) {}
 
     /**
      * Get the message envelope.

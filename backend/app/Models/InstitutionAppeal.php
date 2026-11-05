@@ -26,11 +26,11 @@ class InstitutionAppeal extends Model
 
     public function getDocumentUrlAttribute(): ?string
     {
-        if (!$this->document_path) {
+        if (! $this->document_path) {
             return null;
         }
 
-        return url('storage/' . $this->document_path);
+        return url('storage/'.$this->document_path);
     }
 
     public function institution()
