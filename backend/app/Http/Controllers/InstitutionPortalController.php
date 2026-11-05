@@ -74,7 +74,7 @@ class InstitutionPortalController extends Controller
         }
 
         $university = University::where('institution_id', $institution->institution_id)
-            ->when($request->input('university_id') ?? $request->input('id'), fn($query, $id) => $query->where('university_id', $id))
+            ->when($request->input('university_id') ?? $request->input('id'), fn ($query, $id) => $query->where('university_id', $id))
             ->first();
 
         if (! $university) {
@@ -130,7 +130,7 @@ class InstitutionPortalController extends Controller
         ]);
 
         $university = University::where('institution_id', $institution->institution_id)
-            ->when($validated['university_id'] ?? null, fn($query, $id) => $query->where('university_id', $id))
+            ->when($validated['university_id'] ?? null, fn ($query, $id) => $query->where('university_id', $id))
             ->firstOrFail();
 
         // No duplicate
@@ -159,7 +159,7 @@ class InstitutionPortalController extends Controller
         }
 
         $university = University::where('institution_id', $institution->institution_id)
-            ->when($request->input('university_id') ?? $request->query('university_id'), fn($query, $id) => $query->where('university_id', $id))
+            ->when($request->input('university_id') ?? $request->query('university_id'), fn ($query, $id) => $query->where('university_id', $id))
             ->firstOrFail();
 
         $university->courses()->detach($courseId);

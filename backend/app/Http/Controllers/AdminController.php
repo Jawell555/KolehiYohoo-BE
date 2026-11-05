@@ -116,20 +116,20 @@ class AdminController extends Controller
         if ($institution->user?->email) {
             try {
                 Mail::to($institution->user->email)->send(new ApproveMail(
-                    trim($institution->first_name . ' ' . $institution->last_name ?: 'Institutional Representative'),
+                    trim($institution->first_name.' '.$institution->last_name ?: 'Institutional Representative'),
                     $institution->institution_name,
                     $institution->user->email,
                     // $institution->user->hash_password,
                 ));
                 $emailSent = true;
             } catch (\Throwable $e) {
-                Log::error('Failed to send approval email: ' . $e->getMessage());
+                Log::error('Failed to send approval email: '.$e->getMessage());
             }
         }
 
         return response()->json([
             'message' => "Institution '{$institution->institution_name}' has been approved successfully."
-                . ($emailSent ? ' Credentials were emailed.' : ' However, the credentials email could not be sent.'),
+                .($emailSent ? ' Credentials were emailed.' : ' However, the credentials email could not be sent.'),
             'email_sent' => $emailSent,
         ]);
     }
@@ -145,7 +145,7 @@ class AdminController extends Controller
         }
 
         $userEmail = $institution->user?->email;
-        $repName = trim(($institution->first_name ?? '') . ' ' . ($institution->last_name ?? '')) ?: 'Institutional Representative';
+        $repName = trim(($institution->first_name ?? '').' '.($institution->last_name ?? '')) ?: 'Institutional Representative';
         $schoolName = $institution->institution_name;
         $validated = $request->validate([
             'reason' => 'nullable|string|min:5|max:1000',
@@ -162,7 +162,7 @@ class AdminController extends Controller
                 ));
                 $emailSent = true;
             } catch (\Throwable $e) {
-                Log::error('Failed to send rejection email: ' . $e->getMessage());
+                Log::error('Failed to send rejection email: '.$e->getMessage());
             }
         }
 
@@ -178,7 +178,7 @@ class AdminController extends Controller
 
             return response()->json([
                 'message' => "Institution '{$schoolName}' has been permanently deleted."
-                    . ($emailSent ? ' Rejection email was sent.' : ''),
+                    .($emailSent ? ' Rejection email was sent.' : ''),
                 'email_sent' => $emailSent,
             ]);
         }
@@ -198,7 +198,7 @@ class AdminController extends Controller
 
         return response()->json([
             'message' => "Institution '{$schoolName}' has been rejected."
-                . ($emailSent ? ' Rejection email was sent.' : ' However, the rejection email could not be sent.'),
+                .($emailSent ? ' Rejection email was sent.' : ' However, the rejection email could not be sent.'),
             'email_sent' => $emailSent,
             'institution' => $institution->fresh(),
         ]);
@@ -214,7 +214,7 @@ class AdminController extends Controller
             return response()->json(['message' => 'Document not found.'], 404);
         }
 
-        $path = storage_path('app/public/' . $institution->document_path);
+        $path = storage_path('app/public/'.$institution->document_path);
         if (! file_exists($path)) {
             return response()->json(['message' => 'Document file does not exist on storage.'], 404);
         }
@@ -223,7 +223,7 @@ class AdminController extends Controller
 
         return response()->file($path, [
             'Content-Type' => $mime,
-            'Content-Disposition' => 'inline; filename="' . ($institution->document_original_name ?: basename($path)) . '"',
+            'Content-Disposition' => 'inline; filename="'.($institution->document_original_name ?: basename($path)).'"',
         ]);
     }
 
@@ -238,7 +238,7 @@ class AdminController extends Controller
             return response()->json(['message' => 'Appeal document not found.'], 404);
         }
 
-        $path = storage_path('app/public/' . $appeal->document_path);
+        $path = storage_path('app/public/'.$appeal->document_path);
         if (! file_exists($path)) {
             return response()->json(['message' => 'Appeal document file does not exist on storage.'], 404);
         }
@@ -247,7 +247,7 @@ class AdminController extends Controller
 
         return response()->file($path, [
             'Content-Type' => $mime,
-            'Content-Disposition' => 'inline; filename="' . ($appeal->document_original_name ?: basename($path)) . '"',
+            'Content-Disposition' => 'inline; filename="'.($appeal->document_original_name ?: basename($path)).'"',
         ]);
     }
 
