@@ -63,7 +63,7 @@ class Review extends Model
     /**
      * @return array<string, mixed>
      */
-    public function toApiArray(bool $userHasVoted = false): array
+    public function toApiArray(bool $userHasVoted = false, bool $isSystemWide = false, ?string $sourceCampusName = null): array
     {
         $tags = is_array($this->tags) ? $this->tags : [];
         $programParts = array_filter([$this->academic_program, $this->year_level]);
@@ -86,6 +86,8 @@ class Review extends Model
             'source' => $this->source ?: 'platform',
             'source_url' => $this->source_url,
             'created_at' => $this->created_at?->toISOString(),
+            'is_system_wide' => $isSystemWide,
+            'source_campus_name' => $sourceCampusName,
         ];
     }
 }

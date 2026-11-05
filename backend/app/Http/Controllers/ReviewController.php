@@ -17,6 +17,7 @@ class ReviewController extends Controller
 {
     /**
      * List all approved reviews for a university.
+     * Supports automatic fallback to general/main campus reviews if a branch has < 3 reviews.
      */
     public function index(Request $request, int $id): JsonResponse
     {
@@ -48,6 +49,45 @@ class ReviewController extends Controller
         }
 
         $reviews = $query->get();
+        $isFallback = false;
+        $fallbackCampusName = null;
+
+        // If the branch has fewer than 3 reviews, supplement with general system-wide reviews
+        if ($reviews->count() < 3) {
+            $parent = $this->findParentUniversity($university);
+            if ($parent && ($parent->reviews_count ?? 0) > 0) {
+                $parentQuery = Review::query()
+                    ->where('university_id', $parent->university_id)
+                    ->where('is_approved', true);
+
+                if (in_array($sentiment, ['positive', 'constructive'], true)) {
+                    $parentQuery->where('sentiment', $sentiment);
+                }
+
+                if ($tag !== '') {
+                    $parentQuery->whereJsonContains('tags', $tag);
+                }
+
+                if ($sort === 'helpful') {
+                    $parentQuery->orderByDesc('helpful_count')->orderByDesc('created_at');
+                } else {
+                    $parentQuery->orderByDesc('created_at');
+                }
+
+                $needed = 5 - $reviews->count();
+                $parentReviews = $parentQuery->take($needed)->get();
+
+                if ($parentReviews->isNotEmpty()) {
+                    $isFallback = true;
+                    $fallbackCampusName = $parent->name;
+                    foreach ($parentReviews as $pr) {
+                        $pr->is_system_wide = true;
+                        $pr->source_campus_name = $parent->name;
+                        $reviews->push($pr);
+                    }
+                }
+            }
+        }
 
         $userId = auth('sanctum')->id() ?? $request->user()?->id;
         $votedMap = [];
@@ -61,11 +101,64 @@ class ReviewController extends Controller
                 ->all();
         }
 
-        $data = $reviews->map(fn (Review $r): array => $r->toApiArray(isset($votedMap[$r->review_id])))->all();
+        $data = $reviews->map(function (Review $r) use ($votedMap): array {
+            $hasVoted = isset($votedMap[$r->review_id]);
+            $isSystemWide = (bool) ($r->is_system_wide ?? false);
+            $sourceCampus = $r->source_campus_name ?? null;
+
+            return $r->toApiArray($hasVoted, $isSystemWide, $sourceCampus);
+        })->all();
 
         return response()->json([
             'data' => $data,
+            'meta' => [
+                'is_fallback' => $isFallback,
+                'fallback_campus' => $fallbackCampusName,
+                'total_count' => count($data),
+            ],
         ]);
+    }
+
+    /**
+     * Find a parent or system-wide main campus for satellite/branch campuses.
+     */
+    protected function findParentUniversity(University $university): ?University
+    {
+        // 1. Same institution account if linked
+        if ($university->institution_id) {
+            $candidate = University::where('institution_id', $university->institution_id)
+                ->where('university_id', '!=', $university->university_id)
+                ->where('is_approved', true)
+                ->withCount(['reviews' => fn ($q) => $q->where('is_approved', true)])
+                ->orderByDesc('reviews_count')
+                ->first();
+
+            if ($candidate && $candidate->reviews_count > 0) {
+                return $candidate;
+            }
+        }
+
+        // 2. Base abbreviation or brand matching (e.g. "PUP-Biñan" -> "PUP", "Polytechnic University...")
+        $baseAbbr = $university->abbreviation ? trim(explode('-', $university->abbreviation)[0]) : null;
+        $baseName = trim((string) preg_split('/[–—\-]/u', $university->name)[0]);
+
+        $query = University::where('university_id', '!=', $university->university_id)
+            ->where('is_approved', true);
+
+        $query->where(function ($q) use ($baseAbbr, $baseName) {
+            if ($baseAbbr && strlen($baseAbbr) >= 3) {
+                $q->orWhere('abbreviation', 'ILIKE', "{$baseAbbr}%")
+                    ->orWhere('name', 'ILIKE', "{$baseAbbr}%")
+                    ->orWhere('name', 'ILIKE', "%{$baseAbbr}%");
+            }
+            if ($baseName && strlen($baseName) >= 4) {
+                $q->orWhere('name', 'ILIKE', "{$baseName}%");
+            }
+        });
+
+        return $query->withCount(['reviews' => fn ($q) => $q->where('is_approved', true)])
+            ->orderByDesc('reviews_count')
+            ->first();
     }
 
     /**

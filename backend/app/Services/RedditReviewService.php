@@ -488,6 +488,19 @@ EOT;
             }
         }
 
+        // ENFORCE MAXIMUM REVIEWS CAP (default 5):
+        // Retain the top reviews prioritizing community votes, then newest timestamps
+        $allRedditReviews = Review::where('university_id', $university->university_id)
+            ->where('source', 'reddit')
+            ->orderByDesc('helpful_count')
+            ->orderByDesc('created_at')
+            ->get();
+
+        if ($allRedditReviews->count() > $maxNewReviews) {
+            $excessIds = $allRedditReviews->slice($maxNewReviews)->pluck('review_id')->all();
+            Review::whereIn('review_id', $excessIds)->delete();
+        }
+
         return $createdReviews;
     }
 }
