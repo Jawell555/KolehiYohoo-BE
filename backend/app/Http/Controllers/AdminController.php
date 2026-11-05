@@ -264,9 +264,10 @@ class AdminController extends Controller
         $validated = $request->validate([
             'name' => 'required|string|min:2|max:100',
             'abbreviation' => 'nullable|string|max:15',
+            'cover_image_url' => 'nullable|url|max:500',
             'institution_type' => 'required|string|max:50',
             'address' => 'nullable|string|max:150',
-            'website' => 'nullable|string|max:120',
+            'website' => 'nullable|url|max:120',
             'graduate_programs' => 'nullable|string|max:2000',
             'latitude' => 'nullable|numeric|between:-90,90',
             'longitude' => 'nullable|numeric|between:-180,180',

@@ -74,20 +74,22 @@ class InstitutionPortalController extends Controller
         }
 
         $university = University::where('institution_id', $institution->institution_id)
-            ->when($request->input('university_id') ?? $request->input('id'), fn ($query, $id) => $query->where('university_id', $id))
+            ->when($request->input('university_id') ?? $request->input('id'), fn($query, $id) => $query->where('university_id', $id))
             ->first();
 
         if (! $university) {
-            return response()->json(['message' => 'No university record linked to this institution yet. Contact admin to create a university.',
+            return response()->json([
+                'message' => 'No university record linked to this institution yet. Contact admin to create a university.',
             ], 404);
         }
 
         $validated = $request->validate([
             'university_id' => 'nullable|integer',
             'name' => 'nullable|string|min:2|max:100',
-            'website' => 'nullable|string|max:120',
+            'website' => 'nullable|url|max:120',
             'address' => 'nullable|string|max:150',
             'abbreviation' => 'nullable|string|max:15',
+            'cover_image_url' => 'nullable|url|max:500',
             'institution_type' => 'nullable|string|max:50',
             'graduate_programs' => 'nullable|string|max:2000',
             'latitude' => 'nullable|numeric|between:-90,90',
@@ -128,7 +130,7 @@ class InstitutionPortalController extends Controller
         ]);
 
         $university = University::where('institution_id', $institution->institution_id)
-            ->when($validated['university_id'] ?? null, fn ($query, $id) => $query->where('university_id', $id))
+            ->when($validated['university_id'] ?? null, fn($query, $id) => $query->where('university_id', $id))
             ->firstOrFail();
 
         // No duplicate
@@ -157,7 +159,7 @@ class InstitutionPortalController extends Controller
         }
 
         $university = University::where('institution_id', $institution->institution_id)
-            ->when($request->input('university_id') ?? $request->query('university_id'), fn ($query, $id) => $query->where('university_id', $id))
+            ->when($request->input('university_id') ?? $request->query('university_id'), fn($query, $id) => $query->where('university_id', $id))
             ->firstOrFail();
 
         $university->courses()->detach($courseId);

@@ -21,6 +21,7 @@ class UniversityResource extends JsonResource
             'institution_id' => $this->institution_id,
             'name' => $this->name,
             'abbreviation' => $this->abbreviation ?: $this->name,
+            'cover_image_url' => $this->cover_image_url,
             'institution_type' => $this->institution_type,
             'address' => $this->address,
             'website' => $this->website,
