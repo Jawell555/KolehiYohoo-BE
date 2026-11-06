@@ -96,12 +96,13 @@ class UniversityAnalyticsService
         }
 
         $now = now();
-        $sinceDate = match ($timeframe) {
-            '7d' => $now->copy()->subDays(6)->toDateString(),
-            '30d' => $now->copy()->subDays(29)->toDateString(),
-            '90d' => $now->copy()->subDays(89)->toDateString(),
+        $sinceDateCarbon = match ($timeframe) {
+            '7d' => $now->copy()->subDays(6)->startOfDay(),
+            '30d' => $now->copy()->subDays(29)->startOfDay(),
+            '90d' => $now->copy()->subDays(89)->startOfDay(),
             default => null,
         };
+        $sinceDate = $sinceDateCarbon?->toDateString();
 
         // Real counts from primary database tables
         $savedByStudents = DB::table('saved_universities')->where('university_id', $universityId)->count();
@@ -164,10 +165,10 @@ class UniversityAnalyticsService
         // Compute genuine period-over-period growth rates (DATA-02)
         $viewsGrowthPct = 0.0;
         $visitorsGrowthPct = 0.0;
-        if ($sinceDate !== null) {
-            $days = max(1, (int) $sinceDate->diffInDays($now));
-            $priorStart = $sinceDate->copy()->subDays($days)->toDateString();
-            $priorEnd = $sinceDate->toDateString();
+        if ($sinceDateCarbon !== null) {
+            $days = max(1, (int) $sinceDateCarbon->diffInDays($now));
+            $priorStart = $sinceDateCarbon->copy()->subDays($days)->toDateString();
+            $priorEnd = $sinceDateCarbon->toDateString();
 
             $priorViews = (int) DB::table('university_views')
                 ->where('university_id', $universityId)
