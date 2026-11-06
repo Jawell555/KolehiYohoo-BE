@@ -10,6 +10,7 @@ use App\Http\Resources\UniversityResource;
 use App\Models\Course;
 use App\Models\InstitutionAppeal;
 use App\Models\University;
+use App\Services\UniversityAnalyticsService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -27,14 +28,21 @@ class InstitutionPortalController extends Controller
             return response()->json(['message' => 'Approved institution account required.'], 403);
         }
 
-        $universities = University::with('courses.category')
+        $query = University::with('courses.category')
             ->where('institution_id', $institution->institution_id)
-            ->latest('university_id')
-            ->get();
+            ->latest('university_id');
+
+        if ($request->has('limit')) {
+            $limit = max(1, min(100, $request->integer('limit')));
+            $query->limit($limit);
+        }
+
+        $universities = $query->get();
 
         return response()->json([
             'institution' => new InstitutionResource($institution),
             'universities' => UniversityResource::collection($universities),
+            'total' => University::where('institution_id', $institution->institution_id)->count(),
         ]);
     }
 
@@ -366,6 +374,7 @@ class InstitutionPortalController extends Controller
             'institution_type' => 'required|string|max:50',
             'address' => 'nullable|string|max:150',
             'website' => 'nullable|string|max:120',
+            'cover_image_url' => 'nullable|url|max:500',
             'graduate_programs' => 'nullable|string|max:2000',
             'latitude' => 'nullable|numeric|between:-90,90',
             'longitude' => 'nullable|numeric|between:-180,180',
@@ -394,6 +403,7 @@ class InstitutionPortalController extends Controller
                 'institution_type' => $validated['institution_type'],
                 'address' => $validated['address'] ?? null,
                 'website' => $validated['website'] ?? null,
+                'cover_image_url' => $validated['cover_image_url'] ?? null,
                 'graduate_programs' => $validated['graduate_programs'] ?? null,
                 'latitude' => $validated['latitude'] ?? null,
                 'longitude' => $validated['longitude'] ?? null,
@@ -412,5 +422,26 @@ class InstitutionPortalController extends Controller
                 'university' => (new UniversityResource($university->fresh('courses.category')))->resolve(),
             ], 201);
         });
+    }
+
+    /**
+     * Get engagement and discovery analytics for a specific university.
+     */
+    public function universityAnalytics(Request $request, int $id, UniversityAnalyticsService $analyticsService): JsonResponse
+    {
+        $institution = $request->user()->institution;
+
+        if (! $institution || ! $institution->is_approved) {
+            return response()->json(['message' => 'Approved institution account required.'], 403);
+        }
+
+        $timeframe = (string) $request->query('timeframe', '30d');
+        $analytics = $analyticsService->getUniversityAnalytics($id, $institution->institution_id, $timeframe);
+
+        if (! $analytics) {
+            return response()->json(['message' => 'University not found.'], 404);
+        }
+
+        return response()->json($analytics);
     }
 }

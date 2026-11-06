@@ -26,6 +26,10 @@ Route::middleware('throttle:10,1')->group(function () {
 // Public School Directory Routes
 Route::get('/universities', [UniversityController::class, 'index']);
 Route::get('/universities/{id}', [UniversityController::class, 'show'])->whereNumber('id');
+Route::get('/universities/{id}/saved-courses', [UniversityController::class, 'savedCourses'])->whereNumber('id');
+Route::post('/universities/{id}/courses/{courseId}/interest', [UniversityController::class, 'toggleCourseInterest'])
+    ->whereNumber('id')
+    ->whereNumber('courseId');
 Route::get('/courses', [CourseController::class, 'index']);
 
 // Reviews Routes
@@ -69,6 +73,8 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::get('/verification-status', [InstitutionPortalController::class, 'verificationStatus']);
         Route::post('/appeal', [InstitutionPortalController::class, 'submitAppeal']);
         Route::get('/my-schools', [InstitutionPortalController::class, 'mySchools']);
+        Route::get('/my-schools/{id}/analytics', [InstitutionPortalController::class, 'universityAnalytics'])
+            ->whereNumber('id');
         Route::delete('/my-schools/{id}', [InstitutionPortalController::class, 'deleteUniversity'])
             ->whereNumber('id');
         Route::put('/my-school', [InstitutionPortalController::class, 'updateSchool']);

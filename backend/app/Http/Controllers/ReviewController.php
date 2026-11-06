@@ -172,7 +172,8 @@ class ReviewController extends Controller
             return response()->json(['message' => 'University not found'], 404);
         }
 
-        $studentId = $request->user()?->student?->student_id;
+        $user = auth('sanctum')->user() ?? $request->user();
+        $studentId = $user?->student?->student_id;
 
         /** @var Review $review */
         $review = Review::create([
