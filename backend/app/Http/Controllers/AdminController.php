@@ -11,6 +11,7 @@ use App\Mail\RejectMail;
 use App\Models\Course;
 use App\Models\Institution;
 use App\Models\University;
+use App\Services\CloudinaryService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -254,7 +255,7 @@ class AdminController extends Controller
     /**
      * Update school / university details.
      */
-    public function updateUniversity(Request $request, int $id): JsonResponse
+    public function updateUniversity(Request $request, int $id, CloudinaryService $cloudinary): JsonResponse
     {
         $university = University::find($id);
         if (! $university) {
@@ -265,6 +266,7 @@ class AdminController extends Controller
             'name' => 'required|string|min:2|max:100',
             'abbreviation' => 'nullable|string|max:15',
             'cover_image_url' => 'nullable|url|max:500',
+            'cover_image_public_id' => 'nullable|string|max:255',
             'institution_type' => 'required|string|max:50',
             'address' => 'nullable|string|max:150',
             'website' => 'nullable|url|max:120',
@@ -273,7 +275,25 @@ class AdminController extends Controller
             'longitude' => 'nullable|numeric|between:-180,180',
         ]);
 
+        $oldCoverImageUrl = $university->cover_image_url;
+        $newCoverImageUrl = $validated['cover_image_url'] ?? null;
+        $newPublicId = $validated['cover_image_public_id'] ?? ($newCoverImageUrl ? $cloudinary->extractPublicId($newCoverImageUrl) : null);
+
+        unset($validated['cover_image_public_id']);
+
         $university->update($validated);
+
+        // Confirm new Cloudinary image (remove temp_upload tag) and delete old replaced image
+        if (! empty($newCoverImageUrl) && $newCoverImageUrl !== $oldCoverImageUrl) {
+            if ($newPublicId) {
+                $cloudinary->confirmAsset($newPublicId);
+            }
+            if (! empty($oldCoverImageUrl)) {
+                $cloudinary->deleteByUrl($oldCoverImageUrl);
+            }
+        } elseif (empty($newCoverImageUrl) && ! empty($oldCoverImageUrl)) {
+            $cloudinary->deleteByUrl($oldCoverImageUrl);
+        }
 
         return response()->json([
             'message' => 'University details updated successfully.',
@@ -326,7 +346,7 @@ class AdminController extends Controller
     /**
      * Approve a pending university request (either new university or proposed edit).
      */
-    public function approvePendingUniversity(int $id): JsonResponse
+    public function approvePendingUniversity(int $id, CloudinaryService $cloudinary): JsonResponse
     {
         $university = University::find($id);
         if (! $university) {
@@ -343,11 +363,29 @@ class AdminController extends Controller
             }
             unset($changes['submitted_at']);
 
+            $oldCoverImageUrl = $university->cover_image_url;
+
             $university->update(array_merge($changes, [
                 'edit_status' => 'approved',
                 'pending_edit' => null,
                 'edit_rejection_reason' => null,
             ]));
+
+            // Confirm new Cloudinary image and delete old one if cover_image_url changed
+            if (array_key_exists('cover_image_url', $changes)) {
+                $newCoverImageUrl = $changes['cover_image_url'];
+                if (! empty($newCoverImageUrl) && $newCoverImageUrl !== $oldCoverImageUrl) {
+                    $newPublicId = $cloudinary->extractPublicId($newCoverImageUrl);
+                    if ($newPublicId) {
+                        $cloudinary->confirmAsset($newPublicId);
+                    }
+                    if (! empty($oldCoverImageUrl)) {
+                        $cloudinary->deleteByUrl($oldCoverImageUrl);
+                    }
+                } elseif (empty($newCoverImageUrl) && ! empty($oldCoverImageUrl)) {
+                    $cloudinary->deleteByUrl($oldCoverImageUrl);
+                }
+            }
 
             return response()->json([
                 'message' => "Edit request for university '{$university->name}' has been approved successfully.",

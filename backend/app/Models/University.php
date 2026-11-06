@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Services\CloudinaryService;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\Auth;
@@ -49,6 +50,12 @@ class University extends Model
         static::updating(function ($university) {
             if (Auth::check()) {
                 $university->updated_by = Auth::id();
+            }
+        });
+
+        static::deleted(function ($university) {
+            if (! empty($university->cover_image_url)) {
+                app(CloudinaryService::class)->deleteByUrl($university->cover_image_url);
             }
         });
     }

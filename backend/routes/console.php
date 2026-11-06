@@ -13,3 +13,9 @@ Schedule::command('reviews:sync')
     ->cron('0 0 1 1,8 *')
     ->withoutOverlapping()
     ->runInBackground();
+
+// Automatically purge unconfirmed/orphaned Cloudinary uploads daily at 02:00
+Schedule::command('cloudinary:cleanup-temp --days=1')
+    ->dailyAt('02:00')
+    ->withoutOverlapping()
+    ->runInBackground();
