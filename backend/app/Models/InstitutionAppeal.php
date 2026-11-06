@@ -30,7 +30,7 @@ class InstitutionAppeal extends Model
             return null;
         }
 
-        return url('storage/'.$this->document_path);
+        return url('/api/admin/institutions/'.$this->institution_id.'/appeal-document');
     }
 
     public function institution()

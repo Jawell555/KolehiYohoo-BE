@@ -99,6 +99,10 @@ class OtpService
             throw ValidationException::withMessages(['email' => ['User not found.']]);
         }
 
+        if ($user->is_active === false) {
+            throw ValidationException::withMessages(['email' => ['Your account has been deactivated. Please contact support.']]);
+        }
+
         $user->email_verified_at = now();
         $user->save();
         $record->delete();
@@ -123,7 +127,8 @@ class OtpService
         $user = User::where('email', $email)->first();
 
         if (! $pendingOtp && ! $user) {
-            throw ValidationException::withMessages(['email' => ['No registration or user found for this email.']]);
+            // Return quietly to prevent account enumeration
+            return;
         }
 
         $firstName = $pendingOtp?->payload['first_name'] ?? $user?->student?->first_name ?? 'Student';

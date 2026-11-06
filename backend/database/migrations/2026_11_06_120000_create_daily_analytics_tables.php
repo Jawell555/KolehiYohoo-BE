@@ -34,7 +34,7 @@ return new class extends Migration
             $table->unsignedBigInteger('university_id');
             $table->date('date');
 
-            $table->primary(['user_id', 'university_id']);
+            $table->primary(['user_id', 'university_id', 'date']);
             $table->foreign('user_id')->references('id')->on('users')->cascadeOnDelete();
             $table->foreign('university_id')->references('university_id')->on('universities')->cascadeOnDelete();
             $table->index(['university_id', 'date']);

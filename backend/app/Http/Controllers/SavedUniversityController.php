@@ -26,7 +26,8 @@ class SavedUniversityController extends Controller
             ->where('student_id', $student->student_id)
             ->pluck('university_id');
 
-        $universities = University::withCount('courses')
+        $universities = University::where('is_approved', true)
+            ->withCount('courses')
             ->whereIn('university_id', $ids)
             ->orderBy('name')
             ->get();
@@ -44,7 +45,7 @@ class SavedUniversityController extends Controller
             return response()->json(['message' => 'Only student accounts can save schools.'], 403);
         }
 
-        if (! University::whereKey($id)->exists()) {
+        if (! University::whereKey($id)->where('is_approved', true)->exists()) {
             return response()->json(['message' => 'University not found'], 404);
         }
 

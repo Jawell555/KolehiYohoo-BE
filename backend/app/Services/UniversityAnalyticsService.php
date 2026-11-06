@@ -64,17 +64,13 @@ class UniversityAnalyticsService
             ]
         );
 
-        // 2. Unique registered student visit: upsert (user_id, university_id) and update date to current
+        // 2. Unique registered student visit: record daily visit history without overwriting earlier dates (DATA-04)
         if ($userId !== null) {
-            DB::table('university_unique_views')->upsert(
-                [
-                    'user_id' => $userId,
-                    'university_id' => $universityId,
-                    'date' => $today,
-                ],
-                ['user_id', 'university_id'],
-                ['date' => $today]
-            );
+            DB::table('university_unique_views')->insertOrIgnore([
+                'user_id' => $userId,
+                'university_id' => $universityId,
+                'date' => $today,
+            ]);
         }
 
         return true;
@@ -117,7 +113,7 @@ class UniversityAnalyticsService
             ->count();
 
         $avgRating = $reviewsCount > 0
-            ? round(3.5 + (($positiveCount / $reviewsCount) * 1.5), 1)
+            ? round(1.0 + (($positiveCount / $reviewsCount) * 4.0), 1)
             : 0.0;
 
         $programsCount = $university->courses->count();
@@ -147,7 +143,7 @@ class UniversityAnalyticsService
         if ($sinceDate !== null) {
             $uniqueQuery->where('date', '>=', $sinceDate);
         }
-        $periodVisitors = (int) $uniqueQuery->count();
+        $periodVisitors = (int) $uniqueQuery->distinct('user_id')->count('user_id');
 
         // Course interests based strictly on course_offerings.save_count
         $topCourses = $this->getCourseAnalytics($university);
@@ -159,11 +155,41 @@ class UniversityAnalyticsService
             ['name' => 'Location Search', 'percentage' => $locationPct, 'count' => $locationViews],
         ];
 
-        // Student commute regions blueprint logic
+        // Genuine commute regions computed from students who saved this university
         $commuteOrigins = $this->getCommuteRegions($universityId);
 
         // Real trend datapoints over time from daily university_views
         $trendData = $this->buildTrendData($universityId, $timeframe, $now);
+
+        // Compute genuine period-over-period growth rates (DATA-02)
+        $viewsGrowthPct = 0.0;
+        $visitorsGrowthPct = 0.0;
+        if ($sinceDate !== null) {
+            $days = max(1, (int) $sinceDate->diffInDays($now));
+            $priorStart = $sinceDate->copy()->subDays($days)->toDateString();
+            $priorEnd = $sinceDate->toDateString();
+
+            $priorViews = (int) DB::table('university_views')
+                ->where('university_id', $universityId)
+                ->where('date', '>=', $priorStart)
+                ->where('date', '<', $priorEnd)
+                ->sum('views');
+
+            $priorVisitors = (int) DB::table('university_unique_views')
+                ->where('university_id', $universityId)
+                ->where('date', '>=', $priorStart)
+                ->where('date', '<', $priorEnd)
+                ->distinct('user_id')
+                ->count('user_id');
+
+            $viewsGrowthPct = $priorViews > 0
+                ? round((($periodViews - $priorViews) / $priorViews) * 100, 1)
+                : ($periodViews > 0 ? 100.0 : 0.0);
+
+            $visitorsGrowthPct = $priorVisitors > 0
+                ? round((($periodVisitors - $priorVisitors) / $priorVisitors) * 100, 1)
+                : ($periodVisitors > 0 ? 100.0 : 0.0);
+        }
 
         return [
             'timeframe' => $timeframe,
@@ -176,8 +202,8 @@ class UniversityAnalyticsService
                 'average_rating' => round($avgRating, 1),
             ],
             'growth' => [
-                'views_growth_pct' => 16.5,
-                'visitors_growth_pct' => 12.0,
+                'views_growth_pct' => $viewsGrowthPct,
+                'visitors_growth_pct' => $visitorsGrowthPct,
                 'bookmarks_growth_pct' => 0.0,
             ],
             'top_courses' => array_slice($topCourses, 0, 8),
@@ -283,13 +309,28 @@ class UniversityAnalyticsService
      */
     public function getCommuteRegions(int $universityId): array
     {
-        return [
-            ['region' => 'Metro Manila (NCR)', 'percentage' => 42],
-            ['region' => 'Laguna & Southern Luzon', 'percentage' => 28],
-            ['region' => 'Cavite & Batangas', 'percentage' => 15],
-            ['region' => 'Rizal & Bulacan', 'percentage' => 10],
-            ['region' => 'Central Luzon & Other Origins', 'percentage' => 5],
-        ];
+        $students = DB::table('saved_universities')
+            ->join('students', 'saved_universities.student_id', '=', 'students.student_id')
+            ->where('saved_universities.university_id', $universityId)
+            ->whereNotNull('students.address')
+            ->where('students.address', '!=', '')
+            ->selectRaw('students.address as region, count(*) as total')
+            ->groupBy('students.address')
+            ->orderByDesc('total')
+            ->limit(5)
+            ->get();
+
+        if ($students->isEmpty()) {
+            return [];
+        }
+
+        $total = $students->sum('total');
+
+        return $students->map(fn ($s) => [
+            'region' => $s->region,
+            'percentage' => $total > 0 ? (int) round(($s->total / $total) * 100) : 0,
+            'count' => (int) $s->total,
+        ])->values()->all();
     }
 
     /**
@@ -332,22 +373,28 @@ class UniversityAnalyticsService
                 ];
             }
         } elseif ($timeframe === '90d') {
+            // 6 non-overlapping discrete intervals of 15 days covering the full 90-day window (DATA-03)
             for ($i = 5; $i >= 0; $i--) {
-                $start = $now->copy()->subWeeks(($i + 1) * 2);
-                $end = $now->copy()->subWeeks($i * 2);
+                $start = $now->copy()->subDays(($i + 1) * 15);
+                $end = $now->copy()->subDays($i * 15);
+
+                $startDate = $start->toDateString();
+                $endDate = $end->toDateString();
 
                 $interests = DB::table('saved_courses')
                     ->where('university_id', $universityId)
-                    ->whereBetween('date', [$start->toDateString(), $end->toDateString()])
+                    ->where('date', '>=', $startDate)
+                    ->where('date', '<', $endDate)
                     ->count();
 
                 $periodViews = (int) DB::table('university_views')
                     ->where('university_id', $universityId)
-                    ->whereBetween('date', [$start->toDateString(), $end->toDateString()])
+                    ->where('date', '>=', $startDate)
+                    ->where('date', '<', $endDate)
                     ->sum('views');
 
                 $trendData[] = [
-                    'label' => $start->format('M j').' - '.$end->format('M j'),
+                    'label' => $start->format('M j').' - '.$end->copy()->subDay()->format('M j'),
                     'views' => $periodViews,
                     'inquiries' => $interests,
                 ];
@@ -373,23 +420,28 @@ class UniversityAnalyticsService
                 ];
             }
         } else {
-            // Default 30d
-            for ($i = 3; $i >= 0; $i--) {
-                $start = $now->copy()->subDays(($i + 1) * 7);
-                $end = $now->copy()->subDays($i * 7);
+            // Default 30d: 5 non-overlapping discrete intervals of 6 days covering the full 30-day window (DATA-03)
+            for ($i = 4; $i >= 0; $i--) {
+                $start = $now->copy()->subDays(($i + 1) * 6);
+                $end = $now->copy()->subDays($i * 6);
+
+                $startDate = $start->toDateString();
+                $endDate = $end->toDateString();
 
                 $interests = DB::table('saved_courses')
                     ->where('university_id', $universityId)
-                    ->whereBetween('date', [$start->toDateString(), $end->toDateString()])
+                    ->where('date', '>=', $startDate)
+                    ->where('date', '<', $endDate)
                     ->count();
 
                 $weekViews = (int) DB::table('university_views')
                     ->where('university_id', $universityId)
-                    ->whereBetween('date', [$start->toDateString(), $end->toDateString()])
+                    ->where('date', '>=', $startDate)
+                    ->where('date', '<', $endDate)
                     ->sum('views');
 
                 $trendData[] = [
-                    'label' => $start->format('M j').' - '.$end->format('M j'),
+                    'label' => $start->format('M j').' - '.$end->copy()->subDay()->format('M j'),
                     'views' => $weekViews,
                     'inquiries' => $interests,
                 ];

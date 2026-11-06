@@ -203,7 +203,34 @@ class InstitutionPortalController extends Controller
             ->when($validated['university_id'] ?? null, fn ($query, $id) => $query->where('university_id', $id))
             ->firstOrFail();
 
-        // No duplicate
+        if ($university->is_approved) {
+            $pending = $university->pending_edit ?? [];
+            $currentCourseIds = $pending['course_ids'] ?? $university->courses()->pluck('courses.course_id')->all();
+            if (! in_array($validated['course_id'], $currentCourseIds, true)) {
+                $currentCourseIds[] = (int) $validated['course_id'];
+            }
+            $pending['course_ids'] = array_values(array_unique($currentCourseIds));
+            $pending['submitted_at'] = now()->toISOString();
+
+            $university->update([
+                'pending_edit' => $pending,
+                'edit_status' => 'pending',
+                'edit_rejection_reason' => null,
+                'updated_by' => $request->user()->id,
+            ]);
+
+            $courses = CourseResource::collection(
+                $university->fresh('courses.category')->courses->sortBy('course_name', SORT_NATURAL | SORT_FLAG_CASE)->values()
+            );
+
+            return response()->json([
+                'message' => 'Program addition submitted and queued for administrator approval.',
+                'courses' => $courses,
+                'edit_status' => 'pending',
+            ]);
+        }
+
+        // For unapproved universities, update directly
         $university->courses()->syncWithoutDetaching([$validated['course_id']]);
 
         $courses = CourseResource::collection(
@@ -231,6 +258,30 @@ class InstitutionPortalController extends Controller
         $university = University::where('institution_id', $institution->institution_id)
             ->when($request->input('university_id') ?? $request->query('university_id'), fn ($query, $id) => $query->where('university_id', $id))
             ->firstOrFail();
+
+        if ($university->is_approved) {
+            $pending = $university->pending_edit ?? [];
+            $currentCourseIds = $pending['course_ids'] ?? $university->courses()->pluck('courses.course_id')->all();
+            $pending['course_ids'] = array_values(array_filter($currentCourseIds, fn ($id) => (int) $id !== (int) $courseId));
+            $pending['submitted_at'] = now()->toISOString();
+
+            $university->update([
+                'pending_edit' => $pending,
+                'edit_status' => 'pending',
+                'edit_rejection_reason' => null,
+                'updated_by' => $request->user()->id,
+            ]);
+
+            $courses = CourseResource::collection(
+                $university->fresh('courses.category')->courses->sortBy('course_name', SORT_NATURAL | SORT_FLAG_CASE)->values()
+            );
+
+            return response()->json([
+                'message' => 'Program removal submitted and queued for administrator approval.',
+                'courses' => $courses,
+                'edit_status' => 'pending',
+            ]);
+        }
 
         $university->courses()->detach($courseId);
 
@@ -323,7 +374,7 @@ class InstitutionPortalController extends Controller
 
         $appealReason = $request->input('appeal_reason') ?? $request->input('reason');
         $originalName = $file->getClientOriginalName();
-        $path = $file->store('institution_appeals', 'public');
+        $path = $file->store('institution_appeals', 'local');
 
         return DB::transaction(function () use ($institution, $appealReason, $path, $originalName) {
             $institution->update([

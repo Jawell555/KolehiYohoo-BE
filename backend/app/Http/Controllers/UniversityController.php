@@ -63,7 +63,14 @@ class UniversityController extends Controller
             });
         }
 
-        return UniversityResource::collection($query->get());
+        if ($request->has('page') || $request->has('per_page')) {
+            $perPage = min(max((int) $request->input('per_page', 24), 1), 100);
+            return UniversityResource::collection($query->paginate($perPage));
+        }
+
+        $limit = min(max((int) $request->input('limit', 100), 1), 200);
+
+        return UniversityResource::collection($query->limit($limit)->get());
     }
 
     /**
@@ -155,50 +162,54 @@ class UniversityController extends Controller
             return response()->json(['message' => 'Only student accounts can bookmark courses.'], 403);
         }
 
-        $alreadySaved = DB::table('saved_courses')
-            ->where('student_id', $student->student_id)
-            ->where('university_id', $id)
-            ->where('course_id', $courseId)
-            ->exists();
-
-        if ($isInterested && ! $alreadySaved) {
-            $savedCount = DB::table('saved_courses')
-                ->where('student_id', $student->student_id)
-                ->where('university_id', $id)
-                ->count();
-
-            if ($savedCount >= self::MAX_SAVED_COURSES_PER_UNIVERSITY) {
-                return response()->json([
-                    'message' => 'You can bookmark a maximum of '.self::MAX_SAVED_COURSES_PER_UNIVERSITY.' programs per university.',
-                    'max_limit' => self::MAX_SAVED_COURSES_PER_UNIVERSITY,
-                ], 422);
-            }
-
-            DB::table('saved_courses')->insert([
-                'student_id' => $student->student_id,
-                'university_id' => $id,
-                'course_id' => $courseId,
-                'date' => now()->toDateString(),
-            ]);
-        } elseif (! $isInterested && $alreadySaved) {
-            DB::table('saved_courses')
+        return DB::transaction(function () use ($id, $courseId, $student, $isInterested) {
+            $alreadySaved = DB::table('saved_courses')
                 ->where('student_id', $student->student_id)
                 ->where('university_id', $id)
                 ->where('course_id', $courseId)
-                ->delete();
-        }
+                ->lockForUpdate()
+                ->exists();
 
-        $newCount = (int) DB::table('saved_courses')
-            ->where('university_id', $id)
-            ->where('course_id', $courseId)
-            ->count();
+            if ($isInterested && ! $alreadySaved) {
+                $savedCount = DB::table('saved_courses')
+                    ->where('student_id', $student->student_id)
+                    ->where('university_id', $id)
+                    ->lockForUpdate()
+                    ->count();
 
-        return response()->json([
-            'message' => $isInterested ? 'Course bookmarked successfully' : 'Course bookmark removed',
-            'university_id' => $id,
-            'course_id' => $courseId,
-            'save_count' => $newCount,
-        ]);
+                if ($savedCount >= self::MAX_SAVED_COURSES_PER_UNIVERSITY) {
+                    return response()->json([
+                        'message' => 'You can bookmark a maximum of '.self::MAX_SAVED_COURSES_PER_UNIVERSITY.' programs per university.',
+                        'max_limit' => self::MAX_SAVED_COURSES_PER_UNIVERSITY,
+                    ], 422);
+                }
+
+                DB::table('saved_courses')->insert([
+                    'student_id' => $student->student_id,
+                    'university_id' => $id,
+                    'course_id' => $courseId,
+                    'date' => now()->toDateString(),
+                ]);
+            } elseif (! $isInterested && $alreadySaved) {
+                DB::table('saved_courses')
+                    ->where('student_id', $student->student_id)
+                    ->where('university_id', $id)
+                    ->where('course_id', $courseId)
+                    ->delete();
+            }
+
+            $newCount = (int) DB::table('saved_courses')
+                ->where('university_id', $id)
+                ->where('course_id', $courseId)
+                ->count();
+
+            return response()->json([
+                'message' => $isInterested ? 'Course bookmarked successfully' : 'Course bookmark removed',
+                'university_id' => $id,
+                'course_id' => $courseId,
+                'save_count' => $newCount,
+            ]);
+        });
     }
 
     private function normalizeText(string $value): string

@@ -34,15 +34,16 @@ Route::get('/courses', [CourseController::class, 'index']);
 
 // Reviews Routes
 Route::get('/universities/{id}/reviews', [ReviewController::class, 'index'])->whereNumber('id');
-Route::post('/universities/{id}/reviews', [ReviewController::class, 'store'])->whereNumber('id');
-Route::post('/reviews/{id}/helpful', [ReviewController::class, 'helpful'])->whereNumber('id');
+Route::post('/universities/{id}/reviews', [ReviewController::class, 'store'])->whereNumber('id')->middleware(['auth:sanctum', 'throttle:6,1']);
+Route::post('/reviews/{id}/helpful', [ReviewController::class, 'helpful'])->whereNumber('id')->middleware('throttle:15,1');
 
 // Authenticated Routes
-Route::middleware('auth:sanctum')->group(function () {
+Route::middleware(['auth:sanctum', 'active'])->group(function () {
     Route::get('/user', [AuthController::class, 'me']);
     Route::match(['post', 'put'], '/user/profile', [AuthController::class, 'updateProfile']);
     Route::post('/user/password', [AuthController::class, 'changePassword'])->middleware('throttle:6,1');
-    Route::post('/user/verify-email', [AuthController::class, 'verifyEmail']);
+    Route::post('/user/send-email-verification', [AuthController::class, 'sendEmailVerification'])->middleware('throttle:3,1');
+    Route::post('/user/verify-email', [AuthController::class, 'verifyEmail'])->middleware('throttle:6,1');
     Route::post('/logout', [AuthController::class, 'logout']);
 
     // Saved Schools (students only)

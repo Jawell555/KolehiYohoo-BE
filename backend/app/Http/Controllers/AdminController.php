@@ -17,6 +17,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 
 class AdminController extends Controller
@@ -96,11 +97,15 @@ class AdminController extends Controller
             $university = University::where('name', 'ILIKE', $institution->institution_name)->first();
 
             if ($university) {
-                $university->institution_id = $institution->institution_id;
-                if ($institution->address && empty($university->address)) {
-                    $university->address = $institution->address;
+                if ($university->institution_id && $university->institution_id !== $institution->institution_id) {
+                    Log::warning("Approval conflict: University '{$university->name}' already owned by institution ID {$university->institution_id}. Not reassigning to institution ID {$institution->institution_id}.");
+                } else {
+                    $university->institution_id = $institution->institution_id;
+                    if ($institution->address && empty($university->address)) {
+                        $university->address = $institution->address;
+                    }
+                    $university->save();
                 }
-                $university->save();
             } else {
                 University::create([
                     'institution_id' => $institution->institution_id,
@@ -108,6 +113,7 @@ class AdminController extends Controller
                     'abbreviation' => $institution->institution_name,
                     'institution_type' => 'Private',
                     'address' => $institution->address,
+                    'is_approved' => true,
                 ]);
             }
         });
@@ -215,7 +221,10 @@ class AdminController extends Controller
             return response()->json(['message' => 'Document not found.'], 404);
         }
 
-        $path = storage_path('app/public/'.$institution->document_path);
+        $path = Storage::disk('local')->exists($institution->document_path)
+            ? Storage::disk('local')->path($institution->document_path)
+            : storage_path('app/public/'.$institution->document_path);
+
         if (! file_exists($path)) {
             return response()->json(['message' => 'Document file does not exist on storage.'], 404);
         }
@@ -239,7 +248,10 @@ class AdminController extends Controller
             return response()->json(['message' => 'Appeal document not found.'], 404);
         }
 
-        $path = storage_path('app/public/'.$appeal->document_path);
+        $path = Storage::disk('local')->exists($appeal->document_path)
+            ? Storage::disk('local')->path($appeal->document_path)
+            : storage_path('app/public/'.$appeal->document_path);
+
         if (! file_exists($path)) {
             return response()->json(['message' => 'Appeal document file does not exist on storage.'], 404);
         }

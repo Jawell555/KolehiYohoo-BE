@@ -30,8 +30,17 @@ class GoogleAuthService
         $payload = $response->json();
         $expectedClientId = config('services.google.client_id');
 
-        if ($expectedClientId && ($payload['aud'] ?? null) !== $expectedClientId) {
+        if (! $expectedClientId) {
+            throw ValidationException::withMessages(['credential' => ['Google authentication is not properly configured on server.']]);
+        }
+
+        if (($payload['aud'] ?? null) !== $expectedClientId) {
             throw ValidationException::withMessages(['credential' => ['Token audience mismatch.']]);
+        }
+
+        $isEmailVerified = ($payload['email_verified'] ?? false) === true || ($payload['email_verified'] ?? '') === 'true';
+        if (! $isEmailVerified) {
+            throw ValidationException::withMessages(['credential' => ['Google account email must be verified.']]);
         }
 
         $email = $payload['email'] ?? null;
@@ -59,6 +68,12 @@ class GoogleAuthService
                 ->first();
 
             if ($user) {
+                if ($user->is_active === false) {
+                    throw ValidationException::withMessages(['credential' => ['Your account has been deactivated. Please contact support.']]);
+                }
+                if ($user->google_id && $user->google_id !== $googleId) {
+                    throw ValidationException::withMessages(['credential' => ['Email is already linked to a different Google account.']]);
+                }
                 if (! $user->google_id) {
                     $user->google_id = $googleId;
                 }

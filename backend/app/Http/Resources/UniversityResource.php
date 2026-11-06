@@ -37,6 +37,11 @@ class UniversityResource extends JsonResource
             }
         }
 
+        $user = auth('sanctum')->user();
+        $isAdmin = $user && ($user->isAdmin() || $user->role_id === 3 || $user->role_name === 'admin');
+        $isOwner = $user && $user->institution && $user->institution->institution_id === $this->institution_id;
+        $canViewInternal = $isAdmin || $isOwner;
+
         return [
             'id' => $this->university_id,
             'institution_id' => $this->institution_id,
@@ -49,7 +54,6 @@ class UniversityResource extends JsonResource
             'graduate_programs' => $this->graduate_programs,
             'latitude' => $this->latitude !== null ? (float) $this->latitude : null,
             'longitude' => $this->longitude !== null ? (float) $this->longitude : null,
-            'updated_by' => $this->updated_by,
             'created_at' => $this->created_at?->toISOString(),
             'updated_at' => $this->updated_at?->toISOString(),
             'courses_count' => $this->courses_count ?? ($this->relationLoaded('courses') ? $this->courses->count() : 0),
@@ -57,14 +61,15 @@ class UniversityResource extends JsonResource
                 ? CourseResource::collection($this->courses->sortBy('course_name', SORT_NATURAL | SORT_FLAG_CASE)->values())
                 : [],
             'is_approved' => (bool) $this->is_approved,
-            'status' => $this->status ?? ($this->is_approved ? 'approved' : 'pending'),
-            'rejection_reason' => $this->rejection_reason,
-            'pending_edit' => $this->pending_edit,
-            'edit_status' => $this->edit_status,
-            'edit_rejection_reason' => $this->edit_rejection_reason,
-            'request_type' => $requestType,
-            'request_type_label' => $requestTypeLabel,
-            'proposed_courses' => $proposedCourses,
+            'status' => $this->when($canViewInternal, $this->status ?? ($this->is_approved ? 'approved' : 'pending')),
+            'rejection_reason' => $this->when($canViewInternal, $this->rejection_reason),
+            'pending_edit' => $this->when($canViewInternal, $this->pending_edit),
+            'edit_status' => $this->when($canViewInternal, $this->edit_status),
+            'edit_rejection_reason' => $this->when($canViewInternal, $this->edit_rejection_reason),
+            'request_type' => $this->when($canViewInternal, $requestType),
+            'request_type_label' => $this->when($canViewInternal, $requestTypeLabel),
+            'proposed_courses' => $this->when($canViewInternal, $proposedCourses),
+            'updated_by' => $this->when($canViewInternal, $this->updated_by),
             'institution' => $this->whenLoaded('institution'),
         ];
     }

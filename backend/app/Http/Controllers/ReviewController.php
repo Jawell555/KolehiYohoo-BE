@@ -48,7 +48,8 @@ class ReviewController extends Controller
             $query->orderByDesc('created_at');
         }
 
-        $reviews = $query->get();
+        $limit = min(max((int) $request->input('limit', 100), 1), 200);
+        $reviews = $query->limit($limit)->get();
         $isFallback = false;
         $fallbackCampusName = null;
 
@@ -173,7 +174,10 @@ class ReviewController extends Controller
         }
 
         $user = auth('sanctum')->user() ?? $request->user();
-        $studentId = $user?->student?->student_id;
+        if (! $user) {
+            return response()->json(['message' => 'Please sign in to submit a review.'], 401);
+        }
+        $studentId = $user->student?->student_id;
 
         /** @var Review $review */
         $review = Review::create([
@@ -202,18 +206,23 @@ class ReviewController extends Controller
      */
     public function helpful(Request $request, int $id): JsonResponse
     {
-        $review = Review::find($id);
-
-        if (! $review) {
-            return response()->json(['message' => 'Review not found'], 404);
-        }
-
         $userId = auth('sanctum')->id() ?? $request->user()?->id;
 
-        if ($userId) {
+        if (! $userId) {
+            return response()->json(['message' => 'Please sign in to vote on reviews.'], 401);
+        }
+
+        return DB::transaction(function () use ($id, $userId) {
+            $review = Review::lockForUpdate()->find($id);
+
+            if (! $review) {
+                return response()->json(['message' => 'Review not found'], 404);
+            }
+
             $existing = DB::table('review_helpful_votes')
                 ->where('review_id', $id)
                 ->where('user_id', $userId)
+                ->lockForUpdate()
                 ->first();
 
             if ($existing) {
@@ -246,16 +255,7 @@ class ReviewController extends Controller
                 'helpful_count' => $newCount,
                 'userHasVoted' => true,
             ]);
-        }
-
-        // Guest fallback (when not logged in)
-        $review->increment('helpful_count');
-
-        return response()->json([
-            'message' => 'Feedback received',
-            'helpful_count' => (int) $review->fresh()->helpful_count,
-            'userHasVoted' => true,
-        ]);
+        });
     }
 
     /**
@@ -289,36 +289,14 @@ class ReviewController extends Controller
     /**
      * Admin action: Sync Reddit reviews for all approved universities.
      */
-    public function syncAllReviews(RedditReviewService $service): JsonResponse
+    public function syncAllReviews(): JsonResponse
     {
-        $universities = University::where('is_approved', true)->get();
-        $totalSynced = 0;
-        $failedCount = 0;
-        $lastError = '';
-
-        foreach ($universities as $u) {
-            try {
-                $saved = $service->syncUniversityReviews($u);
-                $totalSynced += count($saved);
-                usleep(1500000); // 1.5s delay to stay comfortably under API rate limits
-            } catch (\Throwable $e) {
-                $failedCount++;
-                $lastError = $e->getMessage();
-                Log::error("Failed to sync reviews for {$u->name}: ".$e->getMessage());
-
-                // If hard limit reached, break early to avoid burning attempts
-                if (str_contains($e->getMessage(), '429') || str_contains($e->getMessage(), 'limit')) {
-                    return response()->json([
-                        'message' => "Sync paused: {$e->getMessage()} ({$totalSynced} reviews synced before limit).",
-                        'total_reviews' => $totalSynced,
-                    ], 429);
-                }
-            }
-        }
+        $count = University::where('is_approved', true)->count();
+        \App\Jobs\SyncAllReviewsJob::dispatch();
 
         return response()->json([
-            'message' => "Successfully synced reviews for {$universities->count()} universities ({$totalSynced} total reviews).",
-            'total_reviews' => $totalSynced,
-        ]);
+            'message' => "Bulk review synchronization has been queued in the background for {$count} universities.",
+            'total_schools' => $count,
+        ], 202);
     }
 }

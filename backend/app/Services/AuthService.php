@@ -57,7 +57,7 @@ class AuthService
     public function registerInstitution(array $validated, UploadedFile $file): array
     {
         $documentOriginalName = $file->getClientOriginalName();
-        $documentPath = $file->store('institution_documents', 'public');
+        $documentPath = $file->store('institution_documents', 'local');
 
         $password = $validated['password'] ?? Str::random(32);
         $institutionName = $validated['institution_name'] ?? $validated['school_name'] ?? 'Partner Institution';
@@ -207,6 +207,14 @@ class AuthService
     public function updateProfile(User $user, array $validated): array
     {
         if (isset($validated['email']) && $validated['email'] !== $user->email) {
+            // Require current password if account has password configured
+            if (! empty($user->hash_password)) {
+                $currentPassword = $validated['current_password'] ?? null;
+                if (! $currentPassword || ! Hash::check($currentPassword, $user->hash_password)) {
+                    throw ValidationException::withMessages(['current_password' => ['Current password is required to change email address.']]);
+                }
+            }
+
             if (User::where('email', $validated['email'])->where('id', '!=', $user->id)->exists()) {
                 throw ValidationException::withMessages(['email' => ['This email address is already in use by another account.']]);
             }
@@ -269,7 +277,8 @@ class AuthService
     {
         $user = User::where('email', $email)->first();
         if (! $user) {
-            throw ValidationException::withMessages(['email' => ['No account found with this email address.']]);
+            // Return quietly to prevent account enumeration
+            return;
         }
 
         $token = Str::random(64);
@@ -301,7 +310,7 @@ class AuthService
             throw ValidationException::withMessages(['token' => ['Invalid or expired password reset token.']]);
         }
 
-        if (Carbon::parse($resetRecord->created_at)->addMinutes(60)->isPast()) {
+        if (Carbon::parse($resetRecord->created_at)->addMinutes((int) config('auth.passwords.users.expire', 60))->isPast()) {
             DB::table('password_reset_tokens')->where('email', $email)->delete();
             throw ValidationException::withMessages(['token' => ['Password reset link has expired. Please request a new one.']]);
         }
@@ -311,8 +320,15 @@ class AuthService
             throw ValidationException::withMessages(['email' => ['User account not found.']]);
         }
 
+        if ($user->is_active === false) {
+            throw ValidationException::withMessages(['token' => ['Your account has been deactivated. Please contact support.']]);
+        }
+
         $user->hash_password = Hash::make($password);
         $user->save();
+
+        // Revoke all existing sessions on password reset
+        $user->tokens()->delete();
 
         DB::table('password_reset_tokens')->where('email', $email)->delete();
 
