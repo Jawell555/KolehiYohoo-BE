@@ -38,7 +38,7 @@ class UniversityResource extends JsonResource
         }
 
         $user = auth('sanctum')->user();
-        $isAdmin = $user && ($user->isAdmin() || $user->role_id === 3 || $user->role_name === 'admin');
+        $isAdmin = $user && ((method_exists($user, 'isAdmin') && $user->isAdmin()) || (int) $user->role_id === 3 || $user->role_name === 'admin');
         $isOwner = $user && $user->institution && $user->institution->institution_id === $this->institution_id;
         $canViewInternal = $isAdmin || $isOwner;
 
