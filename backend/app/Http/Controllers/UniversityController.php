@@ -63,14 +63,23 @@ class UniversityController extends Controller
             });
         }
 
+        $totalCount = (clone $query)->count();
+
         if ($request->has('page') || $request->has('per_page')) {
             $perPage = min(max((int) $request->input('per_page', 24), 1), 100);
             return UniversityResource::collection($query->paginate($perPage));
         }
 
-        $limit = min(max((int) $request->input('limit', 100), 1), 200);
+        // Allow callers (e.g. school finder / admin) to fetch catalog without silent truncation
+        $limitInput = $request->query('limit');
+        $limit = ($limitInput === 'all' || ! $limitInput) ? 1000 : min(max((int) $limitInput, 1), 1000);
 
-        return UniversityResource::collection($query->limit($limit)->get());
+        return UniversityResource::collection($query->limit($limit)->get())->additional([
+            'meta' => [
+                'total_schools' => $totalCount,
+                'returned' => min($limit, $totalCount),
+            ],
+        ]);
     }
 
     /**
@@ -163,18 +172,19 @@ class UniversityController extends Controller
         }
 
         return DB::transaction(function () use ($id, $courseId, $student, $isInterested) {
+            // Lock the student row to prevent concurrent bookmark race conditions safely across PostgreSQL/MySQL
+            DB::table('students')->where('student_id', $student->student_id)->lockForUpdate()->first();
+
             $alreadySaved = DB::table('saved_courses')
                 ->where('student_id', $student->student_id)
                 ->where('university_id', $id)
                 ->where('course_id', $courseId)
-                ->lockForUpdate()
                 ->exists();
 
             if ($isInterested && ! $alreadySaved) {
                 $savedCount = DB::table('saved_courses')
                     ->where('student_id', $student->student_id)
                     ->where('university_id', $id)
-                    ->lockForUpdate()
                     ->count();
 
                 if ($savedCount >= self::MAX_SAVED_COURSES_PER_UNIVERSITY) {

@@ -308,30 +308,88 @@ class UniversityAnalyticsService
      *
      * @return array<int, array<string, mixed>>
      */
+    /**
+     * Group and aggregate student locations into broad anonymized regions (PRIV-01).
+     * Enforces a minimum cohort threshold to prevent exposing individual student homes.
+     *
+     * @return array<int, array<string, mixed>>
+     */
     public function getCommuteRegions(int $universityId): array
     {
-        $students = DB::table('saved_universities')
+        $rawAddresses = DB::table('saved_universities')
             ->join('students', 'saved_universities.student_id', '=', 'students.student_id')
             ->where('saved_universities.university_id', $universityId)
             ->whereNotNull('students.address')
             ->where('students.address', '!=', '')
-            ->selectRaw('students.address as region, count(*) as total')
-            ->groupBy('students.address')
-            ->orderByDesc('total')
-            ->limit(5)
-            ->get();
+            ->pluck('students.address');
 
-        if ($students->isEmpty()) {
+        if ($rawAddresses->isEmpty() || $rawAddresses->count() < 3) {
             return [];
         }
 
-        $total = $students->sum('total');
+        $regionCounts = [];
+        foreach ($rawAddresses as $address) {
+            $region = $this->normalizeToBroadRegion((string) $address);
+            if ($region !== null) {
+                $regionCounts[$region] = ($regionCounts[$region] ?? 0) + 1;
+            }
+        }
 
-        return $students->map(fn ($s) => [
-            'region' => $s->region,
-            'percentage' => $total > 0 ? (int) round(($s->total / $total) * 100) : 0,
-            'count' => (int) $s->total,
-        ])->values()->all();
+        if (empty($regionCounts)) {
+            return [];
+        }
+
+        arsort($regionCounts);
+        $total = array_sum($regionCounts);
+
+        $results = [];
+        foreach (array_slice($regionCounts, 0, 5, true) as $region => $count) {
+            $results[] = [
+                'region' => $region,
+                'percentage' => $total > 0 ? (int) round(($count / $total) * 100) : 0,
+                'count' => (int) $count,
+            ];
+        }
+
+        return $results;
+    }
+
+    /**
+     * Map a raw address string to a broad anonymized regional category.
+     */
+    private function normalizeToBroadRegion(string $address): ?string
+    {
+        $clean = strtolower($address);
+
+        if (preg_match('/(metro manila|ncr|manila|quezon city|qc|makati|taguig|pasig|mandaluyong|paranaque|parañaque|las pinas|las piñas|muntinlupa|pasay|marikina|caloocan|malabon|navotas|valenzuela|san juan|pateros)/i', $clean)) {
+            return 'Metro Manila (NCR)';
+        }
+
+        if (preg_match('/(cavite|laguna|batangas|rizal|quezon province|lucena|calabarzon|antipolo|dasmarinas|dasmariñas|bacoor|imus|calamba|santa rosa|sta\.? rosa|binan|biñan)/i', $clean)) {
+            return 'Calabarzon (Region IV-A)';
+        }
+
+        if (preg_match('/(bulacan|pampanga|bataan|nueva ecija|tarlac|zambales|aurora|angeles|san fernando|olongapo|malolos|meycauayan)/i', $clean)) {
+            return 'Central Luzon (Region III)';
+        }
+
+        if (preg_match('/(benguet|baguio|pangasinan|la union|ilocos|cordillera|car)/i', $clean)) {
+            return 'Northern Luzon';
+        }
+
+        if (preg_match('/(albay|legazpi|camarines|naga|sorsogon|catanduanes|masbate|bicol)/i', $clean)) {
+            return 'Bicol Region (Region V)';
+        }
+
+        if (preg_match('/(cebu|mandaue|lapu-lapu|iloilo|bacolod|negros|bohol|leyte|tacloban|visayas)/i', $clean)) {
+            return 'Visayas';
+        }
+
+        if (preg_match('/(davao|cagayan de oro|cdo|general santos|gensan|zamboanga|bukidnon|mindanao)/i', $clean)) {
+            return 'Mindanao';
+        }
+
+        return 'Other Regional Origins';
     }
 
     /**
@@ -374,9 +432,9 @@ class UniversityAnalyticsService
                 ];
             }
         } elseif ($timeframe === '90d') {
-            // 6 non-overlapping discrete intervals of 15 days covering the full 90-day window (DATA-03)
+            // 6 non-overlapping discrete intervals of 15 days covering the full 90-day window inclusive of today (ANALYTICS-02)
             for ($i = 5; $i >= 0; $i--) {
-                $start = $now->copy()->subDays(($i + 1) * 15);
+                $start = $now->copy()->subDays(($i * 15) + 14);
                 $end = $now->copy()->subDays($i * 15);
 
                 $startDate = $start->toDateString();
@@ -385,17 +443,17 @@ class UniversityAnalyticsService
                 $interests = DB::table('saved_courses')
                     ->where('university_id', $universityId)
                     ->where('date', '>=', $startDate)
-                    ->where('date', '<', $endDate)
+                    ->where('date', '<=', $endDate)
                     ->count();
 
                 $periodViews = (int) DB::table('university_views')
                     ->where('university_id', $universityId)
                     ->where('date', '>=', $startDate)
-                    ->where('date', '<', $endDate)
+                    ->where('date', '<=', $endDate)
                     ->sum('views');
 
                 $trendData[] = [
-                    'label' => $start->format('M j').' - '.$end->copy()->subDay()->format('M j'),
+                    'label' => $start->format('M j').' - '.$end->format('M j'),
                     'views' => $periodViews,
                     'inquiries' => $interests,
                 ];
@@ -421,9 +479,9 @@ class UniversityAnalyticsService
                 ];
             }
         } else {
-            // Default 30d: 5 non-overlapping discrete intervals of 6 days covering the full 30-day window (DATA-03)
+            // Default 30d: 5 non-overlapping discrete intervals of 6 days covering the full 30-day window inclusive of today (ANALYTICS-02)
             for ($i = 4; $i >= 0; $i--) {
-                $start = $now->copy()->subDays(($i + 1) * 6);
+                $start = $now->copy()->subDays(($i * 6) + 5);
                 $end = $now->copy()->subDays($i * 6);
 
                 $startDate = $start->toDateString();
@@ -432,17 +490,17 @@ class UniversityAnalyticsService
                 $interests = DB::table('saved_courses')
                     ->where('university_id', $universityId)
                     ->where('date', '>=', $startDate)
-                    ->where('date', '<', $endDate)
+                    ->where('date', '<=', $endDate)
                     ->count();
 
                 $weekViews = (int) DB::table('university_views')
                     ->where('university_id', $universityId)
                     ->where('date', '>=', $startDate)
-                    ->where('date', '<', $endDate)
+                    ->where('date', '<=', $endDate)
                     ->sum('views');
 
                 $trendData[] = [
-                    'label' => $start->format('M j').' - '.$end->copy()->subDay()->format('M j'),
+                    'label' => $start->format('M j').' - '.$end->format('M j'),
                     'views' => $weekViews,
                     'inquiries' => $interests,
                 ];

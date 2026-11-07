@@ -80,7 +80,17 @@ class AdminController extends Controller
         //     ? $request->temp_password
         //     : Str::random(12);
 
-        DB::transaction(function () use ($institution) {
+        // Detect university ownership conflicts before modifying state (ADMIN-03)
+        $existingUniversity = University::where('name', 'ILIKE', $institution->institution_name)->first();
+        if ($existingUniversity && $existingUniversity->institution_id && $existingUniversity->institution_id !== $institution->institution_id) {
+            return response()->json([
+                'message' => "Approval conflict: The university '{$existingUniversity->name}' is already assigned to institution ID #{$existingUniversity->institution_id}. Resolve this conflict before approving.",
+                'conflict_university_id' => $existingUniversity->university_id,
+                'existing_institution_id' => $existingUniversity->institution_id,
+            ], 422);
+        }
+
+        DB::transaction(function () use ($institution, $existingUniversity) {
             // 1. Mark institution as approved
             $institution->is_approved = true;
             $institution->status = 'approved';
@@ -93,19 +103,13 @@ class AdminController extends Controller
                 'admin_notes' => 'Approved by administrator',
             ]);
 
-            // 2. Check if university with a matching name already exists to claim it
-            $university = University::where('name', 'ILIKE', $institution->institution_name)->first();
-
-            if ($university) {
-                if ($university->institution_id && $university->institution_id !== $institution->institution_id) {
-                    Log::warning("Approval conflict: University '{$university->name}' already owned by institution ID {$university->institution_id}. Not reassigning to institution ID {$institution->institution_id}.");
-                } else {
-                    $university->institution_id = $institution->institution_id;
-                    if ($institution->address && empty($university->address)) {
-                        $university->address = $institution->address;
-                    }
-                    $university->save();
+            // 2. Link or create university
+            if ($existingUniversity) {
+                $existingUniversity->institution_id = $institution->institution_id;
+                if ($institution->address && empty($existingUniversity->address)) {
+                    $existingUniversity->address = $institution->address;
                 }
+                $existingUniversity->save();
             } else {
                 University::create([
                     'institution_id' => $institution->institution_id,
@@ -288,23 +292,29 @@ class AdminController extends Controller
         ]);
 
         $oldCoverImageUrl = $university->cover_image_url;
-        $newCoverImageUrl = $validated['cover_image_url'] ?? null;
+        $coverFieldPresent = $request->has('cover_image_url');
+        $newCoverImageUrl = $coverFieldPresent ? ($validated['cover_image_url'] ?? null) : $oldCoverImageUrl;
         $newPublicId = $validated['cover_image_public_id'] ?? ($newCoverImageUrl ? $cloudinary->extractPublicId($newCoverImageUrl) : null);
 
         unset($validated['cover_image_public_id']);
+        if (! $coverFieldPresent) {
+            unset($validated['cover_image_url']);
+        }
 
         $university->update($validated);
 
-        // Confirm new Cloudinary image (remove temp_upload tag) and delete old replaced image
-        if (! empty($newCoverImageUrl) && $newCoverImageUrl !== $oldCoverImageUrl) {
-            if ($newPublicId) {
-                $cloudinary->confirmAsset($newPublicId);
-            }
-            if (! empty($oldCoverImageUrl)) {
+        // Only modify or delete Cloudinary assets if cover_image_url was explicitly sent (MEDIA-01)
+        if ($coverFieldPresent) {
+            if (! empty($newCoverImageUrl) && $newCoverImageUrl !== $oldCoverImageUrl) {
+                if ($newPublicId) {
+                    $cloudinary->confirmAsset($newPublicId);
+                }
+                if (! empty($oldCoverImageUrl)) {
+                    $cloudinary->deleteByUrl($oldCoverImageUrl);
+                }
+            } elseif (empty($newCoverImageUrl) && ! empty($oldCoverImageUrl)) {
                 $cloudinary->deleteByUrl($oldCoverImageUrl);
             }
-        } elseif (empty($newCoverImageUrl) && ! empty($oldCoverImageUrl)) {
-            $cloudinary->deleteByUrl($oldCoverImageUrl);
         }
 
         return response()->json([
@@ -368,20 +378,21 @@ class AdminController extends Controller
         // Case 1: Edit University Request
         if ($university->edit_status === 'pending' && ! empty($university->pending_edit)) {
             $changes = $university->pending_edit;
-
-            if (isset($changes['course_ids']) && is_array($changes['course_ids'])) {
-                $university->courses()->sync($changes['course_ids']);
-                unset($changes['course_ids']);
-            }
-            unset($changes['submitted_at']);
-
             $oldCoverImageUrl = $university->cover_image_url;
 
-            $university->update(array_merge($changes, [
-                'edit_status' => 'approved',
-                'pending_edit' => null,
-                'edit_rejection_reason' => null,
-            ]));
+            DB::transaction(function () use ($university, $changes) {
+                if (isset($changes['course_ids']) && is_array($changes['course_ids'])) {
+                    $university->courses()->sync($changes['course_ids']);
+                    unset($changes['course_ids']);
+                }
+                unset($changes['submitted_at']);
+
+                $university->update(array_merge($changes, [
+                    'edit_status' => 'approved',
+                    'pending_edit' => null,
+                    'edit_rejection_reason' => null,
+                ]));
+            });
 
             // Confirm new Cloudinary image and delete old one if cover_image_url changed
             if (array_key_exists('cover_image_url', $changes)) {
@@ -407,11 +418,13 @@ class AdminController extends Controller
 
         // Case 2: New University Submission
         if (! $university->is_approved && $university->status === 'pending') {
-            $university->update([
-                'is_approved' => true,
-                'status' => 'approved',
-                'rejection_reason' => null,
-            ]);
+            DB::transaction(function () use ($university) {
+                $university->update([
+                    'is_approved' => true,
+                    'status' => 'approved',
+                    'rejection_reason' => null,
+                ]);
+            });
 
             return response()->json([
                 'message' => "University '{$university->name}' has been approved successfully.",

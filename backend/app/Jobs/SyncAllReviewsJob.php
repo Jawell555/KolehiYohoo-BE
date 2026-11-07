@@ -7,17 +7,26 @@ namespace App\Jobs;
 use App\Models\University;
 use App\Services\RedditReviewService;
 use Illuminate\Bus\Queueable;
+use Illuminate\Contracts\Queue\ShouldBeUnique;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\SerializesModels;
 use Illuminate\Support\Facades\Log;
 
-class SyncAllReviewsJob implements ShouldQueue
+class SyncAllReviewsJob implements ShouldQueue, ShouldBeUnique
 {
     use Dispatchable, InteractsWithQueue, Queueable, SerializesModels;
 
-    public int $timeout = 600;
+    /**
+     * Timeout must not exceed queue retry_after (90s) to prevent duplicate worker reservation collisions (QUEUE-01).
+     */
+    public int $timeout = 85;
+
+    /**
+     * The number of seconds after which the job's unique lock will be released.
+     */
+    public int $uniqueFor = 3600;
 
     public function handle(RedditReviewService $service): void
     {

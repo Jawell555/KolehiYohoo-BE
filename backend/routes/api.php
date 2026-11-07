@@ -27,15 +27,22 @@ Route::middleware('throttle:10,1')->group(function () {
 Route::get('/universities', [UniversityController::class, 'index']);
 Route::get('/universities/{id}', [UniversityController::class, 'show'])->whereNumber('id');
 Route::get('/universities/{id}/saved-courses', [UniversityController::class, 'savedCourses'])->whereNumber('id');
-Route::post('/universities/{id}/courses/{courseId}/interest', [UniversityController::class, 'toggleCourseInterest'])
-    ->whereNumber('id')
-    ->whereNumber('courseId');
 Route::get('/courses', [CourseController::class, 'index']);
 
-// Reviews Routes
+// Reviews Routes (Read is public; writes require active authenticated student)
 Route::get('/universities/{id}/reviews', [ReviewController::class, 'index'])->whereNumber('id');
-Route::post('/universities/{id}/reviews', [ReviewController::class, 'store'])->whereNumber('id')->middleware(['auth:sanctum', 'throttle:6,1']);
-Route::post('/reviews/{id}/helpful', [ReviewController::class, 'helpful'])->whereNumber('id')->middleware('throttle:15,1');
+Route::post('/universities/{id}/reviews', [ReviewController::class, 'store'])
+    ->whereNumber('id')
+    ->middleware(['auth:sanctum', 'active', 'role:student', 'throttle:6,1']);
+Route::post('/reviews/{id}/helpful', [ReviewController::class, 'helpful'])
+    ->whereNumber('id')
+    ->middleware(['auth:sanctum', 'active', 'throttle:15,1']);
+
+// Course Interest (Requires active authenticated student)
+Route::post('/universities/{id}/courses/{courseId}/interest', [UniversityController::class, 'toggleCourseInterest'])
+    ->whereNumber('id')
+    ->whereNumber('courseId')
+    ->middleware(['auth:sanctum', 'active', 'role:student']);
 
 // Authenticated Routes
 Route::middleware(['auth:sanctum', 'active'])->group(function () {

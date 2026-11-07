@@ -14,6 +14,7 @@ use App\Services\UniversityAnalyticsService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 
 class InstitutionPortalController extends Controller
 {
@@ -486,13 +487,19 @@ class InstitutionPortalController extends Controller
             return response()->json(['message' => 'Approved institution account required.'], 403);
         }
 
-        $timeframe = (string) $request->query('timeframe', '30d');
-        $analytics = $analyticsService->getUniversityAnalytics($id, $institution->institution_id, $timeframe);
+        try {
+            $timeframe = (string) $request->query('timeframe', '30d');
+            $analytics = $analyticsService->getUniversityAnalytics($id, $institution->institution_id, $timeframe);
 
-        if (! $analytics) {
-            return response()->json(['message' => 'University not found.'], 404);
+            if (! $analytics) {
+                return response()->json(['message' => 'University not found.'], 404);
+            }
+
+            return response()->json($analytics);
+        } catch (\Throwable $e) {
+            Log::error("Failed to load analytics for university {$id}: {$e->getMessage()}", ['exception' => $e]);
+
+            return response()->json(['message' => 'Analytics data is currently unavailable for this institution.'], 500);
         }
-
-        return response()->json($analytics);
     }
 }

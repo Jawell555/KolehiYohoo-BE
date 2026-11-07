@@ -48,8 +48,11 @@ class ReviewController extends Controller
             $query->orderByDesc('created_at');
         }
 
-        $limit = min(max((int) $request->input('limit', 100), 1), 200);
-        $reviews = $query->limit($limit)->get();
+        $actualTotalCount = (clone $query)->count();
+
+        $page = max((int) $request->input('page', 1), 1);
+        $perPage = min(max((int) $request->input('per_page', 100), 1), 200);
+        $reviews = $query->skip(($page - 1) * $perPage)->take($perPage)->get();
         $isFallback = false;
         $fallbackCampusName = null;
 
@@ -115,7 +118,10 @@ class ReviewController extends Controller
             'meta' => [
                 'is_fallback' => $isFallback,
                 'fallback_campus' => $fallbackCampusName,
-                'total_count' => count($data),
+                'total_count' => $actualTotalCount,
+                'page' => $page,
+                'per_page' => $perPage,
+                'last_page' => (int) ceil(max($actualTotalCount, 1) / $perPage),
             ],
         ]);
     }
@@ -177,7 +183,29 @@ class ReviewController extends Controller
         if (! $user) {
             return response()->json(['message' => 'Please sign in to submit a review.'], 401);
         }
-        $studentId = $user->student?->student_id;
+
+        if (! $user->student || ! $user->isStudent()) {
+            return response()->json(['message' => 'Only student accounts can submit reviews.'], 403);
+        }
+
+        $studentId = $user->student->student_id;
+
+        // Prevent duplicate reviews from the same student for the same university
+        $hasExisting = Review::where('university_id', $id)
+            ->where('student_id', $studentId)
+            ->exists();
+
+        if ($hasExisting) {
+            return response()->json([
+                'message' => 'You have already submitted a review for this university.',
+            ], 422);
+        }
+
+        // Server-derived author identity label
+        $authorRole = ! empty($user->email_verified_at) ? 'Verified Student' : 'Student';
+        if (! empty($user->student->school_name)) {
+            $authorRole .= ' ('.$user->student->school_name.')';
+        }
 
         /** @var Review $review */
         $review = Review::create([
@@ -186,7 +214,7 @@ class ReviewController extends Controller
             'title' => $request->validated('title'),
             'content' => $request->validated('content'),
             'sentiment' => $request->validated('sentiment'),
-            'author_role' => $request->validated('author_role') ?: 'Anonymous Student',
+            'author_role' => $authorRole,
             'academic_program' => $request->validated('academic_program'),
             'year_level' => $request->validated('year_level'),
             'tags' => $request->validated('tags') ?: [],

@@ -25,13 +25,16 @@ class UniversityResource extends JsonResource
             ? 'Edit University'
             : (! $this->is_approved && $this->status === 'pending' ? 'Application' : null);
 
-        $proposedCourses = [];
-        if ($this->edit_status === 'pending' && ! empty($this->pending_edit['course_ids'])) {
-            if ($this->relationLoaded('proposedCourses')) {
+        $proposedCourses = null;
+        if ($this->edit_status === 'pending' && isset($this->pending_edit) && is_array($this->pending_edit) && array_key_exists('course_ids', $this->pending_edit)) {
+            $pendingCourseIds = $this->pending_edit['course_ids'];
+            if (empty($pendingCourseIds)) {
+                $proposedCourses = [];
+            } elseif ($this->relationLoaded('proposedCourses')) {
                 $proposedCourses = CourseResource::collection($this->proposedCourses)->resolve();
             } else {
                 $proposedCourseModels = Course::with('category')
-                    ->whereIn('course_id', $this->pending_edit['course_ids'])
+                    ->whereIn('course_id', (array) $pendingCourseIds)
                     ->get();
                 $proposedCourses = CourseResource::collection($proposedCourseModels)->resolve();
             }

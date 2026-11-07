@@ -175,7 +175,7 @@ class AuthService
     public function submitAppeal(Institution $institution, string $appealReason, UploadedFile $file): array
     {
         $originalName = $file->getClientOriginalName();
-        $path = $file->store('institution_appeals', 'public');
+        $path = $file->store('institution_appeals', 'local');
 
         return DB::transaction(function () use ($institution, $appealReason, $path, $originalName) {
             $institution->update([
@@ -207,10 +207,12 @@ class AuthService
     public function updateProfile(User $user, array $validated): array
     {
         if (isset($validated['email']) && $validated['email'] !== $user->email) {
-            // Require current password if account has password configured
-            if (! empty($user->hash_password)) {
+            // Require current password for standard email/password accounts
+            $isGoogleUser = ! empty($user->google_id);
+
+            if (! $isGoogleUser && ! empty($user->hash_password)) {
                 $currentPassword = $validated['current_password'] ?? null;
-                if (! $currentPassword || ! Hash::check($currentPassword, $user->hash_password)) {
+                if (! $currentPassword || ! Hash::check((string) $currentPassword, (string) $user->hash_password)) {
                     throw ValidationException::withMessages(['current_password' => ['Current password is required to change email address.']]);
                 }
             }
