@@ -7,13 +7,10 @@ namespace Tests\Feature;
 use App\Models\Institution;
 use App\Models\University;
 use App\Models\User;
-use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Tests\TestCase;
 
 class UniversityEditApprovalTest extends TestCase
 {
-    use DatabaseTransactions;
-
     private User $adminUser;
 
     private User $institutionUser;

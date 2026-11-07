@@ -7,14 +7,11 @@ namespace Tests\Feature;
 use App\Models\University;
 use App\Models\User;
 use App\Services\UniversityAnalyticsService;
-use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\DB;
 use Tests\TestCase;
 
 class UniversityDailyAnalyticsTest extends TestCase
 {
-    use DatabaseTransactions;
-
     private University $university;
 
     private User $user;
@@ -66,36 +63,24 @@ class UniversityDailyAnalyticsTest extends TestCase
         $this->assertSame(1, $rowsCount);
     }
 
-    public function test_record_view_stores_and_updates_unique_user_date(): void
+    public function test_record_view_preserves_daily_history_and_deduplicates_same_day(): void
     {
         $univId = (int) $this->university->university_id;
         $userId = (int) $this->user->id;
         $pastDate = now()->subDays(5)->toDateString();
         $today = now()->toDateString();
-
-        // Simulate an initial visit 5 days ago
         DB::table('university_unique_views')->insert([
-            'user_id' => $userId,
-            'university_id' => $univId,
-            'date' => $pastDate,
+            'user_id' => $userId, 'university_id' => $univId, 'date' => $pastDate,
         ]);
-
-        // User views again today
         $this->analyticsService->recordView($this->university, $userId);
-
-        // Row count must remain 1 (no duplicate row)
-        $count = DB::table('university_unique_views')
-            ->where('user_id', $userId)
-            ->where('university_id', $univId)
-            ->count();
-        $this->assertSame(1, $count);
-
-        // Date must be updated to today
-        $row = DB::table('university_unique_views')
-            ->where('user_id', $userId)
-            ->where('university_id', $univId)
-            ->first();
-        $this->assertSame($today, $row->date);
+        $this->analyticsService->recordView($this->university, $userId);
+        $this->assertSame(2, DB::table('university_unique_views')
+            ->where('user_id', $userId)->where('university_id', $univId)->count());
+        foreach ([$pastDate, $today] as $date) {
+            $this->assertDatabaseHas('university_unique_views', [
+                'user_id' => $userId, 'university_id' => $univId, 'date' => $date,
+            ]);
+        }
     }
 
     public function test_analytics_returns_real_aggregated_numbers_for_timeframe(): void

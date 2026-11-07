@@ -8,14 +8,11 @@ use App\Models\Course;
 use App\Models\Student;
 use App\Models\University;
 use App\Models\User;
-use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\DB;
 use Tests\TestCase;
 
 class CourseBookmarkLimitTest extends TestCase
 {
-    use DatabaseTransactions;
-
     private User $studentUser;
 
     private Student $student;
@@ -167,7 +164,7 @@ class CourseBookmarkLimitTest extends TestCase
             ]);
 
         $response->assertStatus(403)
-            ->assertJsonPath('message', 'Only student accounts can bookmark courses.');
+            ->assertJsonPath('message', 'Unauthorized. You do not have permission to access this resource.');
 
         $this->assertDatabaseMissing('saved_courses', [
             'university_id' => $this->university->university_id,

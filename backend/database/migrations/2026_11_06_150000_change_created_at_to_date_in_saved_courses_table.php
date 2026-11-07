@@ -15,8 +15,14 @@ return new class extends Migration
     public function up(): void
     {
         DB::statement('ALTER TABLE saved_courses RENAME COLUMN created_at TO date');
-        DB::statement('ALTER TABLE saved_courses ALTER COLUMN date TYPE DATE USING date::DATE');
-        DB::statement('ALTER TABLE saved_courses ALTER COLUMN date SET DEFAULT CURRENT_DATE');
+        if (DB::getDriverName() === 'pgsql') {
+            DB::statement('ALTER TABLE saved_courses ALTER COLUMN date TYPE DATE USING date::DATE');
+            DB::statement('ALTER TABLE saved_courses ALTER COLUMN date SET DEFAULT CURRENT_DATE');
+        } else {
+            Schema::table('saved_courses', function (Blueprint $table) {
+                $table->date('date')->default(DB::raw('CURRENT_DATE'))->change();
+            });
+        }
 
         Schema::table('saved_courses', function (Blueprint $table) {
             $table->index(['university_id', 'date']);
@@ -32,9 +38,14 @@ return new class extends Migration
             $table->dropIndex(['university_id', 'date']);
         });
 
-        DB::statement('ALTER TABLE saved_courses ALTER COLUMN date TYPE TIMESTAMP USING date::TIMESTAMP');
-        DB::statement('ALTER TABLE saved_courses ALTER COLUMN date SET DEFAULT CURRENT_TIMESTAMP');
+        if (DB::getDriverName() === 'pgsql') {
+            DB::statement('ALTER TABLE saved_courses ALTER COLUMN date TYPE TIMESTAMP USING date::TIMESTAMP');
+            DB::statement('ALTER TABLE saved_courses ALTER COLUMN date SET DEFAULT CURRENT_TIMESTAMP');
+        } else {
+            Schema::table('saved_courses', function (Blueprint $table) {
+                $table->timestamp('date')->useCurrent()->change();
+            });
+        }
         DB::statement('ALTER TABLE saved_courses RENAME COLUMN date TO created_at');
     }
 };
-

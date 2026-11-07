@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\Feature;
 
 use App\Models\Review;
+use App\Models\University;
 use App\Services\RedditReviewService;
 use Tests\TestCase;
 
@@ -31,12 +32,15 @@ class RedditReviewServiceTest extends TestCase
 
     public function test_existing_reddit_reviews_have_backfilled_creation_dates(): void
     {
-        $dlsuReview = Review::where('source', 'reddit')
-            ->where('source_url', 'like', '%l9xavp%')
-            ->first();
-
-        if ($dlsuReview) {
-            $this->assertSame(2021, $dlsuReview->created_at->year);
-        }
+        $university = University::create(['name' => 'Backfill fixture']);
+        $review = Review::create([
+            'university_id' => $university->university_id,
+            'source' => 'reddit',
+            'source_url' => 'https://www.reddit.com/r/dlsu/comments/l9xavp/dlsu_laguna',
+            'created_at' => now(),
+        ]);
+        $migration = require database_path('migrations/2026_11_06_001000_backfill_reddit_review_created_at_timestamps.php');
+        $migration->up();
+        $this->assertSame(2021, $review->fresh()->created_at->year);
     }
 }
