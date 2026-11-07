@@ -83,6 +83,11 @@ class University extends Model
         return $this->hasMany(Review::class, 'university_id', 'university_id');
     }
 
+    public function routes()
+    {
+        return $this->hasMany(SchoolRoute::class, 'university_id', 'university_id');
+    }
+
     /**
      * Shape returned to the frontend.
      */
@@ -112,6 +117,7 @@ class University extends Model
             'graduate_programs' => $this->graduate_programs,
             'latitude' => $this->latitude !== null ? (float) $this->latitude : null,
             'longitude' => $this->longitude !== null ? (float) $this->longitude : null,
+            'distance_km' => isset($this->distance_km) && $this->distance_km !== null ? (float) $this->distance_km : null,
             'updated_by' => $this->updated_by,
             'created_at' => $this->created_at?->toISOString(),
             'updated_at' => $this->updated_at?->toISOString(),

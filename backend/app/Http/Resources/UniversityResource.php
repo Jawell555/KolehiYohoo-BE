@@ -57,6 +57,7 @@ class UniversityResource extends JsonResource
             'graduate_programs' => $this->graduate_programs,
             'latitude' => $this->latitude !== null ? (float) $this->latitude : null,
             'longitude' => $this->longitude !== null ? (float) $this->longitude : null,
+            'distance_km' => $this->distance_km !== null ? (float) $this->distance_km : null,
             'created_at' => $this->created_at?->toISOString(),
             'updated_at' => $this->updated_at?->toISOString(),
             'courses_count' => $this->courses_count ?? ($this->relationLoaded('courses') ? $this->courses->count() : 0),

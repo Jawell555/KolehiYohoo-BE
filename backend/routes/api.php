@@ -6,10 +6,10 @@ use App\Http\Controllers\CourseController;
 use App\Http\Controllers\InstitutionPortalController;
 use App\Http\Controllers\ReviewController;
 use App\Http\Controllers\SavedUniversityController;
+use App\Http\Controllers\SchoolRouteController;
 use App\Http\Controllers\UniversityController;
 use Illuminate\Support\Facades\Route;
 
-// Public Authentication Routes (Rate limited to 10 requests per minute per IP)
 Route::middleware('throttle:10,1')->group(function () {
     Route::post('/register', [AuthController::class, 'register']);
     Route::post('/verify-otp', [AuthController::class, 'verifyOtp']);
@@ -26,6 +26,7 @@ Route::middleware('throttle:10,1')->group(function () {
 // Public School Directory Routes
 Route::get('/universities', [UniversityController::class, 'index']);
 Route::get('/universities/{id}', [UniversityController::class, 'show'])->whereNumber('id');
+Route::get('/universities/{id}/routes', [SchoolRouteController::class, 'index'])->whereNumber('id');
 Route::get('/universities/{id}/saved-courses', [UniversityController::class, 'savedCourses'])->whereNumber('id');
 Route::get('/courses', [CourseController::class, 'index']);
 
@@ -53,6 +54,11 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () {
     Route::post('/user/verify-email', [AuthController::class, 'verifyEmail'])->middleware('throttle:6,1');
     Route::post('/logout', [AuthController::class, 'logout']);
 
+    // School Routes Management (Admin or owning Institution)
+    Route::post('/universities/{id}/routes', [SchoolRouteController::class, 'store'])->whereNumber('id');
+    Route::put('/school-routes/{routeId}', [SchoolRouteController::class, 'update'])->whereNumber('routeId');
+    Route::delete('/school-routes/{routeId}', [SchoolRouteController::class, 'destroy'])->whereNumber('routeId');
+
     // Saved Schools (students only)
     Route::middleware('role:student')->group(function () {
         Route::get('/saved-universities', [SavedUniversityController::class, 'index']);
@@ -60,7 +66,6 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () {
         Route::delete('/saved-universities/{id}', [SavedUniversityController::class, 'destroy'])->whereNumber('id');
     });
 
-    // Admin Routes
     Route::middleware('role:admin')->prefix('admin')->group(function () {
         Route::get('/stats', [AdminController::class, 'stats']);
         Route::get('/pending-institutions', [AdminController::class, 'pendingInstitutions']);
@@ -90,5 +95,4 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () {
         Route::delete('/my-school/courses/{courseId}', [InstitutionPortalController::class, 'removeCourse'])->whereNumber('courseId');
         Route::post('/university', [InstitutionPortalController::class, 'requestAddUniversity']);
     });
-
 });
