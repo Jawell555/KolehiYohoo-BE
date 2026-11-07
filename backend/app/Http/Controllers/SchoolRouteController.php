@@ -1,21 +1,24 @@
 <?php
 
+declare(strict_types=1);
+
 namespace App\Http\Controllers;
 
 use App\Models\SchoolRoute;
 use App\Models\University;
 use App\Models\User;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
 class SchoolRouteController extends Controller
 {
     private const MODES = ['jeepney', 'tricycle', 'bus', 'walk', 'other'];
 
-    public function index(int $id)
+    public function index(int $id): JsonResponse
     {
         $university = University::where('is_approved', true)->find($id);
 
-        if (!$university) {
+        if (! $university) {
             return response()->json(['message' => 'University not found'], 404);
         }
 
@@ -28,15 +31,15 @@ class SchoolRouteController extends Controller
         return response()->json(['data' => $routes]);
     }
 
-    public function store(Request $request, int $id)
+    public function store(Request $request, int $id): JsonResponse
     {
         $university = University::find($id);
 
-        if (!$university) {
+        if (! $university) {
             return response()->json(['message' => 'University not found'], 404);
         }
 
-        if (!$this->canManage($request->user(), $university)) {
+        if (! $this->canManage($request->user(), $university)) {
             return response()->json(['message' => 'You cannot manage routes for this school.'], 403);
         }
 
@@ -48,17 +51,17 @@ class SchoolRouteController extends Controller
         return response()->json(['data' => $route->toApiArray()], 201);
     }
 
-    public function update(Request $request, int $routeId)
+    public function update(Request $request, int $routeId): JsonResponse
     {
         $route = SchoolRoute::find($routeId);
 
-        if (!$route) {
+        if (! $route) {
             return response()->json(['message' => 'Route not found'], 404);
         }
 
         $university = University::find($route->university_id);
 
-        if (!$university || !$this->canManage($request->user(), $university)) {
+        if (! $university || ! $this->canManage($request->user(), $university)) {
             return response()->json(['message' => 'You cannot manage routes for this school.'], 403);
         }
 
@@ -67,17 +70,17 @@ class SchoolRouteController extends Controller
         return response()->json(['data' => $route->fresh()->toApiArray()]);
     }
 
-    public function destroy(Request $request, int $routeId)
+    public function destroy(Request $request, int $routeId): JsonResponse
     {
         $route = SchoolRoute::find($routeId);
 
-        if (!$route) {
+        if (! $route) {
             return response()->json(['message' => 'Route not found'], 404);
         }
 
         $university = University::find($route->university_id);
 
-        if (!$university || !$this->canManage($request->user(), $university)) {
+        if (! $university || ! $this->canManage($request->user(), $university)) {
             return response()->json(['message' => 'You cannot manage routes for this school.'], 403);
         }
 
@@ -88,7 +91,7 @@ class SchoolRouteController extends Controller
 
     private function canManage(?User $user, University $university): bool
     {
-        if (!$user) {
+        if (! $user) {
             return false;
         }
 
@@ -115,7 +118,7 @@ class SchoolRouteController extends Controller
             'total_fare' => 'nullable|string|max:60',
             'total_minutes' => 'nullable|integer|min:1|max:1440',
             'legs' => 'required|array|min:1|max:8',
-            'legs.*.mode' => 'required|string|in:' . implode(',', self::MODES),
+            'legs.*.mode' => 'required|string|in:'.implode(',', self::MODES),
             'legs.*.from_name' => 'required|string|max:150',
             'legs.*.from_lat' => 'required|numeric|between:-90,90',
             'legs.*.from_lng' => 'required|numeric|between:-180,180',
