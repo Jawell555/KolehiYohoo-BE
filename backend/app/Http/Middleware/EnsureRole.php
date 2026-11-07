@@ -18,7 +18,19 @@ class EnsureRole
     {
         $user = $request->user();
 
-        if (! $user || ! in_array($user->role_name, $roles, true)) {
+        if (! $user) {
+            return response()->json([
+                'message' => 'Unauthorized. You do not have permission to access this resource.',
+            ], 403);
+        }
+
+        if ($user->is_active === false) {
+            return response()->json([
+                'message' => 'Your account is deactivated. Please contact support.',
+            ], 403);
+        }
+
+        if (! in_array($user->role_name, $roles, true)) {
             return response()->json([
                 'message' => 'Unauthorized. You do not have permission to access this resource.',
             ], 403);

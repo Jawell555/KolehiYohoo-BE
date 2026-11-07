@@ -23,6 +23,7 @@ class UpdateProfileRequest extends FormRequest
             'first_name' => ['nullable', 'string', 'min:1', 'max:50'],
             'last_name' => ['nullable', 'string', 'min:1', 'max:50'],
             'email' => ['nullable', 'string', 'email', 'max:255'],
+            'current_password' => ['nullable', 'string', 'max:128'],
             'contact_no' => ['nullable', 'string', 'max:15'],
             'phone' => ['nullable', 'string', 'max:15'],
             'address' => ['nullable', 'string', 'max:150'],

@@ -65,6 +65,21 @@ class User extends Authenticatable
         return $this->hasOne(Admin::class, 'user_id');
     }
 
+    public function isAdmin(): bool
+    {
+        return (int) $this->role_id === 3 || $this->role_name === 'admin';
+    }
+
+    public function isInstitution(): bool
+    {
+        return (int) $this->role_id === 2 || $this->role_name === 'institution';
+    }
+
+    public function isStudent(): bool
+    {
+        return (int) $this->role_id === 1 || $this->role_name === 'student';
+    }
+
     public function getRoleNameAttribute(): string
     {
         return $this->role?->role_name ?? match ($this->role_id) {
@@ -79,7 +94,7 @@ class User extends Authenticatable
     {
         $role = $this->role_name;
         if ($role === 'student' && $this->student) {
-            $name = trim(($this->student->first_name ?? '').' '.($this->student->last_name ?? ''));
+            $name = trim(($this->student->first_name ?? '') . ' ' . ($this->student->last_name ?? ''));
 
             return $name ?: $this->email;
         }

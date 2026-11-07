@@ -8,6 +8,7 @@ use App\Mail\SendOtpMail;
 use App\Models\EmailOtp;
 use App\Models\Student;
 use App\Models\User;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Validation\ValidationException;
@@ -45,14 +46,35 @@ class OtpService
      */
     public function verifyOtp(string $email, string $otp): array
     {
+        $attemptKey = 'otp_attempts_'.md5(strtolower($email));
+        $attempts = (int) Cache::get($attemptKey, 0);
+
+        if ($attempts >= 5) {
+            EmailOtp::where('email', $email)->delete();
+            throw ValidationException::withMessages(['otp' => ['Too many failed verification attempts. Please request a new verification code.']]);
+        }
+
         $record = EmailOtp::where('email', $email)
             ->where('expires_at', '>', now())
             ->latest()
             ->first();
 
-        if (! $record || $record->otp !== $otp) {
-            throw ValidationException::withMessages(['otp' => ['Invalid or expired verification code.']]);
+        if (! $record || ! hash_equals((string) $record->otp, (string) $otp)) {
+            $newAttempts = $attempts + 1;
+            Cache::put($attemptKey, $newAttempts, now()->addMinutes(15));
+            $remaining = 5 - $newAttempts;
+
+            if ($remaining <= 0) {
+                if ($record) {
+                    $record->delete();
+                }
+                throw ValidationException::withMessages(['otp' => ['Too many failed attempts. This code has been invalidated. Please request a new code.']]);
+            }
+
+            throw ValidationException::withMessages(['otp' => ["Invalid verification code. ({$remaining} attempts remaining)"]]);
         }
+
+        Cache::forget($attemptKey);
 
         // Flow 1: Pending registration in payload (Student signup flow)
         if (! empty($record->payload)) {
@@ -99,12 +121,18 @@ class OtpService
             throw ValidationException::withMessages(['email' => ['User not found.']]);
         }
 
+        if ($user->is_active === false) {
+            throw ValidationException::withMessages(['email' => ['Your account has been deactivated. Please contact support.']]);
+        }
+
         $user->email_verified_at = now();
         $user->save();
         $record->delete();
 
         $user->load(['role', 'student']);
-        $token = $user->createToken('auth_token')->plainTextToken;
+        $token = auth('sanctum')->check()
+            ? (string) request()->bearerToken()
+            : $user->createToken('auth_token')->plainTextToken;
 
         return [
             'message' => 'Email verified successfully!',
@@ -123,7 +151,8 @@ class OtpService
         $user = User::where('email', $email)->first();
 
         if (! $pendingOtp && ! $user) {
-            throw ValidationException::withMessages(['email' => ['No registration or user found for this email.']]);
+            // Return quietly to prevent account enumeration
+            return;
         }
 
         $firstName = $pendingOtp?->payload['first_name'] ?? $user?->student?->first_name ?? 'Student';

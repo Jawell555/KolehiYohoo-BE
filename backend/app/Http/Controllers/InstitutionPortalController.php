@@ -10,9 +10,11 @@ use App\Http\Resources\UniversityResource;
 use App\Models\Course;
 use App\Models\InstitutionAppeal;
 use App\Models\University;
+use App\Services\UniversityAnalyticsService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 
 class InstitutionPortalController extends Controller
 {
@@ -27,14 +29,21 @@ class InstitutionPortalController extends Controller
             return response()->json(['message' => 'Approved institution account required.'], 403);
         }
 
-        $universities = University::with('courses.category')
+        $query = University::with('courses.category')
             ->where('institution_id', $institution->institution_id)
-            ->latest('university_id')
-            ->get();
+            ->latest('university_id');
+
+        if ($request->has('limit')) {
+            $limit = max(1, min(100, $request->integer('limit')));
+            $query->limit($limit);
+        }
+
+        $universities = $query->get();
 
         return response()->json([
             'institution' => new InstitutionResource($institution),
             'universities' => UniversityResource::collection($universities),
+            'total' => University::where('institution_id', $institution->institution_id)->count(),
         ]);
     }
 
@@ -78,16 +87,18 @@ class InstitutionPortalController extends Controller
             ->first();
 
         if (! $university) {
-            return response()->json(['message' => 'No university record linked to this institution yet. Contact admin to create a university.',
+            return response()->json([
+                'message' => 'No university record linked to this institution yet. Contact admin to create a university.',
             ], 404);
         }
 
         $validated = $request->validate([
             'university_id' => 'nullable|integer',
             'name' => 'nullable|string|min:2|max:100',
-            'website' => 'nullable|string|max:120',
+            'website' => 'nullable|url:http,https|max:120',
             'address' => 'nullable|string|max:150',
             'abbreviation' => 'nullable|string|max:15',
+            'cover_image_url' => 'nullable|url:http,https|max:500',
             'institution_type' => 'nullable|string|max:50',
             'graduate_programs' => 'nullable|string|max:2000',
             'latitude' => 'nullable|numeric|between:-90,90',
@@ -98,8 +109,70 @@ class InstitutionPortalController extends Controller
 
         $updateData = collect($validated)->except(['university_id', 'course_ids'])->toArray();
 
-        // Updating Automatically Triggers Updated_at Timestamp
-        $university->update($updateData);
+        // If the university is already approved and live:
+        if ($university->is_approved) {
+            // Institution type updates immediately and does not require administrator approval
+            if (array_key_exists('institution_type', $validated) && $validated['institution_type'] !== null) {
+                $university->institution_type = $validated['institution_type'];
+            }
+
+            // Check if any approval-required fields have changed
+            $approvalFields = ['name', 'website', 'address', 'abbreviation', 'cover_image_url', 'graduate_programs', 'latitude', 'longitude'];
+            $pendingChanges = [];
+
+            foreach ($approvalFields as $field) {
+                if (array_key_exists($field, $validated)) {
+                    $currentVal = (string) ($university->{$field} ?? '');
+                    $newVal = (string) ($validated[$field] ?? '');
+                    if ($currentVal !== $newVal) {
+                        $pendingChanges[$field] = $validated[$field];
+                    }
+                }
+            }
+
+            if (array_key_exists('course_ids', $validated) && is_array($validated['course_ids'])) {
+                $currentCourseIds = $university->courses()->pluck('courses.course_id')->map(fn ($id) => (int) $id)->sort()->values()->all();
+                $newCourseIds = collect($validated['course_ids'])->map(fn ($id) => (int) $id)->sort()->values()->all();
+                if ($currentCourseIds !== $newCourseIds) {
+                    $pendingChanges['course_ids'] = $validated['course_ids'];
+                }
+            }
+
+            if ($university->isDirty()) {
+                $university->updated_by = $request->user()->id;
+                $university->save();
+            }
+
+            // If no approval-required fields changed, return immediately without queueing pending_edit
+            if (empty($pendingChanges)) {
+                return response()->json([
+                    'message' => 'School profile updated successfully.',
+                    'university' => (new UniversityResource($university->fresh('courses.category')))->resolve(),
+                ]);
+            }
+
+            // Otherwise, queue approval-requiring changes for admin review
+            $pendingPayload = array_merge($pendingChanges, [
+                'submitted_at' => now()->toISOString(),
+            ]);
+
+            $university->update([
+                'pending_edit' => $pendingPayload,
+                'edit_status' => 'pending',
+                'edit_rejection_reason' => null,
+                'updated_by' => $request->user()->id,
+            ]);
+
+            return response()->json([
+                'message' => 'University edit request submitted successfully and queued for administrator approval.',
+                'university' => (new UniversityResource($university->fresh('courses.category')))->resolve(),
+            ]);
+        }
+
+        // If the university is not yet approved (still a pending creation), update directly:
+        $university->update(array_merge($updateData, [
+            'updated_by' => $request->user()->id,
+        ]));
 
         if (array_key_exists('course_ids', $validated) && is_array($validated['course_ids'])) {
             $university->courses()->sync($validated['course_ids']);
@@ -131,7 +204,34 @@ class InstitutionPortalController extends Controller
             ->when($validated['university_id'] ?? null, fn ($query, $id) => $query->where('university_id', $id))
             ->firstOrFail();
 
-        // No duplicate
+        if ($university->is_approved) {
+            $pending = $university->pending_edit ?? [];
+            $currentCourseIds = $pending['course_ids'] ?? $university->courses()->pluck('courses.course_id')->all();
+            if (! in_array($validated['course_id'], $currentCourseIds, true)) {
+                $currentCourseIds[] = (int) $validated['course_id'];
+            }
+            $pending['course_ids'] = array_values(array_unique($currentCourseIds));
+            $pending['submitted_at'] = now()->toISOString();
+
+            $university->update([
+                'pending_edit' => $pending,
+                'edit_status' => 'pending',
+                'edit_rejection_reason' => null,
+                'updated_by' => $request->user()->id,
+            ]);
+
+            $courses = CourseResource::collection(
+                $university->fresh('courses.category')->courses->sortBy('course_name', SORT_NATURAL | SORT_FLAG_CASE)->values()
+            );
+
+            return response()->json([
+                'message' => 'Program addition submitted and queued for administrator approval.',
+                'courses' => $courses,
+                'edit_status' => 'pending',
+            ]);
+        }
+
+        // For unapproved universities, update directly
         $university->courses()->syncWithoutDetaching([$validated['course_id']]);
 
         $courses = CourseResource::collection(
@@ -159,6 +259,30 @@ class InstitutionPortalController extends Controller
         $university = University::where('institution_id', $institution->institution_id)
             ->when($request->input('university_id') ?? $request->query('university_id'), fn ($query, $id) => $query->where('university_id', $id))
             ->firstOrFail();
+
+        if ($university->is_approved) {
+            $pending = $university->pending_edit ?? [];
+            $currentCourseIds = $pending['course_ids'] ?? $university->courses()->pluck('courses.course_id')->all();
+            $pending['course_ids'] = array_values(array_filter($currentCourseIds, fn ($id) => (int) $id !== (int) $courseId));
+            $pending['submitted_at'] = now()->toISOString();
+
+            $university->update([
+                'pending_edit' => $pending,
+                'edit_status' => 'pending',
+                'edit_rejection_reason' => null,
+                'updated_by' => $request->user()->id,
+            ]);
+
+            $courses = CourseResource::collection(
+                $university->fresh('courses.category')->courses->sortBy('course_name', SORT_NATURAL | SORT_FLAG_CASE)->values()
+            );
+
+            return response()->json([
+                'message' => 'Program removal submitted and queued for administrator approval.',
+                'courses' => $courses,
+                'edit_status' => 'pending',
+            ]);
+        }
 
         $university->courses()->detach($courseId);
 
@@ -251,7 +375,7 @@ class InstitutionPortalController extends Controller
 
         $appealReason = $request->input('appeal_reason') ?? $request->input('reason');
         $originalName = $file->getClientOriginalName();
-        $path = $file->store('institution_appeals', 'public');
+        $path = $file->store('institution_appeals', 'local');
 
         return DB::transaction(function () use ($institution, $appealReason, $path, $originalName) {
             $institution->update([
@@ -301,7 +425,8 @@ class InstitutionPortalController extends Controller
             'abbreviation' => 'nullable|string|max:15',
             'institution_type' => 'required|string|max:50',
             'address' => 'nullable|string|max:150',
-            'website' => 'nullable|string|max:120',
+            'website' => 'nullable|url:http,https|max:120',
+            'cover_image_url' => 'nullable|url:http,https|max:500',
             'graduate_programs' => 'nullable|string|max:2000',
             'latitude' => 'nullable|numeric|between:-90,90',
             'longitude' => 'nullable|numeric|between:-180,180',
@@ -330,6 +455,7 @@ class InstitutionPortalController extends Controller
                 'institution_type' => $validated['institution_type'],
                 'address' => $validated['address'] ?? null,
                 'website' => $validated['website'] ?? null,
+                'cover_image_url' => $validated['cover_image_url'] ?? null,
                 'graduate_programs' => $validated['graduate_programs'] ?? null,
                 'latitude' => $validated['latitude'] ?? null,
                 'longitude' => $validated['longitude'] ?? null,
@@ -348,5 +474,32 @@ class InstitutionPortalController extends Controller
                 'university' => (new UniversityResource($university->fresh('courses.category')))->resolve(),
             ], 201);
         });
+    }
+
+    /**
+     * Get engagement and discovery analytics for a specific university.
+     */
+    public function universityAnalytics(Request $request, int $id, UniversityAnalyticsService $analyticsService): JsonResponse
+    {
+        $institution = $request->user()->institution;
+
+        if (! $institution || ! $institution->is_approved) {
+            return response()->json(['message' => 'Approved institution account required.'], 403);
+        }
+
+        try {
+            $timeframe = (string) $request->query('timeframe', '30d');
+            $analytics = $analyticsService->getUniversityAnalytics($id, $institution->institution_id, $timeframe);
+
+            if (! $analytics) {
+                return response()->json(['message' => 'University not found.'], 404);
+            }
+
+            return response()->json($analytics);
+        } catch (\Throwable $e) {
+            Log::error("Failed to load analytics for university {$id}: {$e->getMessage()}", ['exception' => $e]);
+
+            return response()->json(['message' => 'Analytics data is currently unavailable for this institution.'], 500);
+        }
     }
 }

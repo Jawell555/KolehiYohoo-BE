@@ -194,11 +194,41 @@ class AuthController extends Controller
         $user->hash_password = Hash::make($request->validated('new_password'));
         $user->save();
 
+        // Revoke all other active sessions so older/stolen tokens cannot survive password change
+        $currentToken = $request->user()->currentAccessToken();
+        if ($currentToken) {
+            $user->tokens()->where('id', '!=', $currentToken->id)->delete();
+        } else {
+            $user->tokens()->delete();
+        }
+
         return response()->json(['message' => 'Password updated successfully in database.']);
     }
 
     /**
-     * Verify user email.
+     * Send email verification code to authenticated user.
+     */
+    public function sendEmailVerification(Request $request): JsonResponse
+    {
+        $user = $request->user();
+        if (! $user) {
+            return response()->json(['message' => 'Unauthenticated'], 401);
+        }
+
+        if ($user->email_verified_at) {
+            return response()->json(['message' => 'Email is already verified.'], 400);
+        }
+
+        $name = $user->student?->first_name ?? $user->institution?->first_name ?? 'User';
+        $this->otpService->sendOtp($user->email, $name);
+
+        return response()->json([
+            'message' => 'Verification code sent to your email address.',
+        ]);
+    }
+
+    /**
+     * Verify user email using expiring OTP challenge.
      */
     public function verifyEmail(Request $request): JsonResponse
     {
@@ -207,12 +237,15 @@ class AuthController extends Controller
             return response()->json(['message' => 'Unauthenticated'], 401);
         }
 
-        $user->email_verified_at = now();
-        $user->save();
+        $request->validate([
+            'otp' => ['required', 'string', 'size:6'],
+        ]);
+
+        $this->otpService->verifyOtp($user->email, (string) $request->input('otp'));
 
         return response()->json([
             'message' => 'Email verified successfully',
-            'email_verified_at' => $user->email_verified_at,
+            'email_verified_at' => $user->fresh()->email_verified_at,
         ]);
     }
 
@@ -236,7 +269,7 @@ class AuthController extends Controller
         $this->authService->sendForgotPassword($request->validated('email'));
 
         return response()->json([
-            'message' => 'Password reset link sent to your email address.',
+            'message' => 'If an account exists with that email address, a password reset link has been sent.',
         ], 200);
     }
 

@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Services\CloudinaryService;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\Auth;
@@ -23,6 +24,7 @@ class University extends Model
         'institution_type',
         'address',
         'website',
+        'cover_image_url',
         'graduate_programs',
         'latitude',
         'longitude',
@@ -30,12 +32,16 @@ class University extends Model
         'is_approved',
         'status',
         'rejection_reason',
+        'pending_edit',
+        'edit_status',
+        'edit_rejection_reason',
     ];
 
     protected function casts(): array
     {
         return [
             'is_approved' => 'boolean',
+            'pending_edit' => 'array',
         ];
     }
 
@@ -44,6 +50,12 @@ class University extends Model
         static::updating(function ($university) {
             if (Auth::check()) {
                 $university->updated_by = Auth::id();
+            }
+        });
+
+        static::deleted(function ($university) {
+            if (! empty($university->cover_image_url)) {
+                app(CloudinaryService::class)->deleteByUrl($university->cover_image_url);
             }
         });
     }
@@ -66,6 +78,16 @@ class University extends Model
         return $this->belongsTo(Institution::class, 'institution_id', 'institution_id');
     }
 
+    public function reviews()
+    {
+        return $this->hasMany(Review::class, 'university_id', 'university_id');
+    }
+
+    public function routes()
+    {
+        return $this->hasMany(SchoolRoute::class, 'university_id', 'university_id');
+    }
+
     /**
      * Shape returned to the frontend.
      */
@@ -75,25 +97,41 @@ class University extends Model
             ? $this->courses->sortBy('course_name', SORT_NATURAL | SORT_FLAG_CASE)->values()
             : collect();
 
+        $requestType = $this->edit_status === 'pending'
+            ? 'edit'
+            : (! $this->is_approved && $this->status === 'pending' ? 'new' : null);
+
+        $requestTypeLabel = $this->edit_status === 'pending'
+            ? 'Edit University'
+            : (! $this->is_approved && $this->status === 'pending' ? 'Application' : null);
+
         return [
             'id' => $this->university_id,
             'institution_id' => $this->institution_id,
             'name' => $this->name,
             'abbreviation' => $this->abbreviation ?: $this->name,
+            'cover_image_url' => $this->cover_image_url,
             'institution_type' => $this->institution_type,
             'address' => $this->address,
             'website' => $this->website,
             'graduate_programs' => $this->graduate_programs,
             'latitude' => $this->latitude !== null ? (float) $this->latitude : null,
             'longitude' => $this->longitude !== null ? (float) $this->longitude : null,
+            'distance_km' => isset($this->distance_km) && $this->distance_km !== null ? (float) $this->distance_km : null,
             'updated_by' => $this->updated_by,
             'created_at' => $this->created_at?->toISOString(),
             'updated_at' => $this->updated_at?->toISOString(),
             'courses_count' => $this->courses_count ?? ($this->relationLoaded('courses') ? $courses->count() : 0),
+            'reviews_count' => $this->reviews_count ?? ($this->relationLoaded('reviews') ? $this->reviews->count() : 0),
             'courses' => $courses->map(fn (Course $c) => $c->toApiArray())->all(),
             'is_approved' => (bool) $this->is_approved,
             'status' => $this->status ?? ($this->is_approved ? 'approved' : 'pending'),
             'rejection_reason' => $this->rejection_reason,
+            'pending_edit' => $this->pending_edit,
+            'edit_status' => $this->edit_status,
+            'edit_rejection_reason' => $this->edit_rejection_reason,
+            'request_type' => $requestType,
+            'request_type_label' => $requestTypeLabel,
         ];
     }
 }
