@@ -21,6 +21,6 @@ Schedule::command('cloudinary:cleanup-temp --days=1')
     ->runInBackground();
 
 
-Schedule::call(function () {
-    \Illuminate\Support\Facades\Log::info('--- SCHEDULER HEARTBEAT TEST ---');
-})->everyMinute();
+// Schedule::call(function () {
+//     \Illuminate\Support\Facades\Log::info('--- SCHEDULER HEARTBEAT TEST ---');
+// })->everyMinute();
