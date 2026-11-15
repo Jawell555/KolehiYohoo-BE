@@ -14,5 +14,8 @@ sed -i "s/<VirtualHost \*:[0-9]*>/<VirtualHost \*:$PORT>/" /etc/apache2/sites-av
 # Run the queue worker in the background
 php artisan queue:work --tries=3 --sleep=3 --timeout=90 &
 
+# Run the scheduler worker in the background
+php artisan schedule:work &
+
 # Start Apache in the foreground
 exec apache2-foreground
