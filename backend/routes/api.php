@@ -68,6 +68,9 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () {
 
     Route::middleware('role:admin')->prefix('admin')->group(function () {
         Route::get('/stats', [AdminController::class, 'stats']);
+        Route::get('/students', [AdminController::class, 'students']);
+        Route::get('/institutions', [AdminController::class, 'institutions']);
+        Route::patch('/users/{id}/toggle-status', [AdminController::class, 'toggleUserStatus'])->whereNumber('id');
         Route::get('/pending-institutions', [AdminController::class, 'pendingInstitutions']);
         Route::patch('/institutions/{id}/approve', [AdminController::class, 'approveInstitution'])->whereNumber('id');
         Route::match(['patch', 'delete'], '/institutions/{id}/reject', [AdminController::class, 'rejectInstitution'])->whereNumber('id');
@@ -79,6 +82,11 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () {
         Route::get('/pending-universities', [AdminController::class, 'pendingUniversities']);
         Route::patch('/universities/{id}/approve', [AdminController::class, 'approvePendingUniversity'])->whereNumber('id');
         Route::match(['patch', 'delete'], '/universities/{id}/reject', [AdminController::class, 'rejectPendingUniversity'])->whereNumber('id');
+        Route::get('/courses', [CourseController::class, 'adminIndex']);
+        Route::get('/course-categories', [CourseController::class, 'categories']);
+        Route::post('/courses', [CourseController::class, 'store']);
+        Route::put('/courses/{id}', [CourseController::class, 'update'])->whereNumber('id');
+        Route::delete('/courses/{id}', [CourseController::class, 'destroy'])->whereNumber('id');
     });
 
     // Institution Portal Routes

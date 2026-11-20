@@ -10,13 +10,16 @@ use App\Mail\ApproveMail;
 use App\Mail\RejectMail;
 use App\Models\Course;
 use App\Models\Institution;
+use App\Models\Student;
 use App\Models\University;
+use App\Models\User;
 use App\Services\CloudinaryService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 
@@ -30,6 +33,8 @@ class AdminController extends Controller
         return response()->json([
             'total_schools' => University::where('is_approved', true)->count(),
             'total_courses' => Course::count(),
+            'total_students' => User::where('role_id', 1)->orWhereHas('student')->count(),
+            'total_institutions' => Institution::where('is_approved', true)->count(),
             'pending_requests' => Institution::where('is_approved', false)
                 ->whereIn('status', ['pending', 'appealed'])
                 ->count(),
@@ -481,5 +486,271 @@ class AdminController extends Controller
         }
 
         return response()->json(['message' => 'This university does not have a pending approval request.'], 400);
+    }
+
+    /**
+     * List all student users with activity statistics, search, and filters.
+     */
+    public function students(Request $request): JsonResponse
+    {
+        $query = User::query()
+            ->where(function ($q) {
+                $q->where('role_id', 1)
+                    ->orWhereHas('student');
+            })
+            ->with(['student']);
+
+        $search = trim((string) $request->query('search', ''));
+        if ($search !== '') {
+            $escaped = str_replace(['%', '_'], ['\%', '\_'], $search);
+            $query->where(function ($q) use ($escaped) {
+                $q->where('email', 'ILIKE', "%{$escaped}%")
+                    ->orWhereHas('student', function ($sq) use ($escaped) {
+                        $sq->where('first_name', 'ILIKE', "%{$escaped}%")
+                            ->orWhere('last_name', 'ILIKE', "%{$escaped}%")
+                            ->orWhereRaw("concat(first_name, ' ', last_name) ILIKE ?", ["%{$escaped}%"])
+                            ->orWhere('school_name', 'ILIKE', "%{$escaped}%")
+                            ->orWhere('contact_no', 'ILIKE', "%{$escaped}%")
+                            ->orWhere('address', 'ILIKE', "%{$escaped}%");
+                    });
+            });
+        }
+
+        $status = strtolower(trim((string) $request->query('status', '')));
+        if ($status === 'active') {
+            $query->where('is_active', true);
+        } elseif ($status === 'inactive') {
+            $query->where('is_active', false);
+        }
+
+        $verified = strtolower(trim((string) $request->query('verified', '')));
+        if ($verified === 'verified') {
+            $query->whereNotNull('email_verified_at');
+        } elseif ($verified === 'unverified') {
+            $query->whereNull('email_verified_at');
+        }
+
+        $sort = strtolower(trim((string) $request->query('sort', 'newest')));
+        if ($sort === 'oldest') {
+            $query->orderBy('id', 'asc');
+        } else {
+            $query->orderBy('id', 'desc');
+        }
+
+        $users = $query->get();
+
+        $studentIds = $users->pluck('student.student_id')->filter()->all();
+        $savedCounts = [];
+        $savedCoursesCounts = [];
+        $reviewsCounts = [];
+        if (! empty($studentIds)) {
+            try {
+                if (Schema::hasTable('saved_universities')) {
+                    $savedCounts = DB::table('saved_universities')
+                        ->whereIn('student_id', $studentIds)
+                        ->selectRaw('student_id, count(*) as count')
+                        ->groupBy('student_id')
+                        ->pluck('count', 'student_id')
+                        ->all();
+                }
+            } catch (\Throwable $e) {
+                Log::warning('Failed to query saved_universities count: '.$e->getMessage());
+            }
+
+            try {
+                if (Schema::hasTable('saved_courses')) {
+                    $savedCoursesCounts = DB::table('saved_courses')
+                        ->whereIn('student_id', $studentIds)
+                        ->selectRaw('student_id, count(*) as count')
+                        ->groupBy('student_id')
+                        ->pluck('count', 'student_id')
+                        ->all();
+                }
+            } catch (\Throwable $e) {
+                Log::warning('Failed to query saved_courses count: '.$e->getMessage());
+            }
+
+            try {
+                if (Schema::hasTable('reviews') && Schema::hasColumn('reviews', 'student_id')) {
+                    $reviewsCounts = DB::table('reviews')
+                        ->whereIn('student_id', $studentIds)
+                        ->selectRaw('student_id, count(*) as count')
+                        ->groupBy('student_id')
+                        ->pluck('count', 'student_id')
+                        ->all();
+                }
+            } catch (\Throwable $e) {
+                Log::warning('Failed to query reviews count: '.$e->getMessage());
+            }
+        }
+
+        $data = $users->map(function (User $u) use ($savedCounts, $savedCoursesCounts, $reviewsCounts) {
+            $s = $u->student;
+            $firstName = $s?->first_name;
+            $lastName = $s?->last_name;
+            $fullName = trim("{$firstName} {$lastName}");
+            if ($fullName === '') {
+                $emailPrefix = explode('@', $u->email)[0] ?? 'Student';
+                $fullName = ucfirst($emailPrefix);
+            }
+
+            $studentId = $s?->student_id;
+
+            return [
+                'id' => $u->id,
+                'user_id' => $u->id,
+                'student_id' => $studentId,
+                'first_name' => $firstName ?: $fullName,
+                'last_name' => $lastName ?: '',
+                'full_name' => $fullName,
+                'email' => $u->email,
+                'address' => $s?->address,
+                'school_name' => $s?->school_name,
+                'contact_no' => $s?->contact_no,
+                'is_active' => (bool) $u->is_active,
+                'is_verified' => ! empty($u->email_verified_at),
+                'email_verified_at' => $u->email_verified_at?->toISOString(),
+                'created_at' => $s?->created_at?->toISOString() ?? $u->created_at?->toISOString(),
+                'reviews_count' => (int) ($studentId && isset($reviewsCounts[$studentId]) ? $reviewsCounts[$studentId] : 0),
+                'saved_schools_count' => (int) ($studentId && isset($savedCounts[$studentId]) ? $savedCounts[$studentId] : 0),
+                'saved_courses_count' => (int) ($studentId && isset($savedCoursesCounts[$studentId]) ? $savedCoursesCounts[$studentId] : 0),
+            ];
+        })->all();
+
+        return response()->json([
+            'data' => $data,
+            'meta' => [
+                'total' => count($data),
+            ],
+        ]);
+    }
+
+    /**
+     * List all institution accounts with verification status, campuses, search, and filters.
+     */
+    public function institutions(Request $request): JsonResponse
+    {
+        $query = Institution::query()
+            ->where('is_approved', true)
+            ->with([
+                'user:id,email,is_active,email_verified_at,created_at',
+                'university:university_id,institution_id,name,is_approved',
+            ])
+            ->withCount(['appeals']);
+
+        $search = trim((string) $request->query('search', ''));
+        if ($search !== '') {
+            $escaped = str_replace(['%', '_'], ['\%', '\_'], $search);
+            $query->where(function ($q) use ($escaped) {
+                $q->where('institution_name', 'ILIKE', "%{$escaped}%")
+                    ->orWhere('first_name', 'ILIKE', "%{$escaped}%")
+                    ->orWhere('last_name', 'ILIKE', "%{$escaped}%")
+                    ->orWhereRaw("concat(first_name, ' ', last_name) ILIKE ?", ["%{$escaped}%"])
+                    ->orWhere('address', 'ILIKE', "%{$escaped}%")
+                    ->orWhere('contact_no', 'ILIKE', "%{$escaped}%")
+                    ->orWhereHas('user', function ($uq) use ($escaped) {
+                        $uq->where('email', 'ILIKE', "%{$escaped}%");
+                    });
+            });
+        }
+
+        $status = strtolower(trim((string) $request->query('status', '')));
+        if ($status === 'active') {
+            $query->whereHas('user', fn ($q) => $q->where('is_active', true));
+        } elseif ($status === 'inactive') {
+            $query->whereHas('user', fn ($q) => $q->where('is_active', false));
+        }
+
+        $sort = strtolower(trim((string) $request->query('sort', 'newest')));
+        if ($sort === 'oldest') {
+            $query->orderBy('institution_id', 'asc');
+        } elseif ($sort === 'name') {
+            $query->orderBy('institution_name', 'asc');
+        } else {
+            $query->orderBy('institution_id', 'desc');
+        }
+
+        $institutions = $query->get();
+
+        $institutionIds = $institutions->pluck('institution_id')->all();
+        $campusesCounts = [];
+        if (! empty($institutionIds)) {
+            $campusesCounts = DB::table('universities')
+                ->whereIn('institution_id', $institutionIds)
+                ->selectRaw('institution_id, count(*) as count')
+                ->groupBy('institution_id')
+                ->pluck('count', 'institution_id')
+                ->all();
+        }
+
+        $data = $institutions->map(function (Institution $inst) use ($campusesCounts) {
+            $user = $inst->user;
+
+            return [
+                'id' => $inst->institution_id,
+                'institution_id' => $inst->institution_id,
+                'user_id' => $inst->user_id,
+                'institution_name' => $inst->institution_name,
+                'representative_name' => trim("{$inst->first_name} {$inst->last_name}") ?: 'Institutional Representative',
+                'first_name' => $inst->first_name,
+                'last_name' => $inst->last_name,
+                'email' => $user?->email,
+                'address' => $inst->address,
+                'contact_no' => $inst->contact_no,
+                'is_active' => (bool) ($user?->is_active ?? true),
+                'is_approved' => (bool) $inst->is_approved,
+                'status' => $inst->status ?? ($inst->is_approved ? 'approved' : 'pending'),
+                'rejection_reason' => $inst->rejection_reason,
+                'document_url' => $inst->document_url,
+                'document_name' => $inst->document_original_name,
+                'created_at' => $inst->created_at?->toISOString() ?? $user?->created_at?->toISOString(),
+                'campuses_count' => (int) ($campusesCounts[$inst->institution_id] ?? 0),
+                'university_name' => $inst->university?->name,
+            ];
+        })->all();
+
+        return response()->json([
+            'data' => $data,
+            'meta' => [
+                'total' => count($data),
+            ],
+        ]);
+    }
+
+    /**
+     * Toggle the active status (is_active) of a user account.
+     */
+    public function toggleUserStatus(Request $request, int $id): JsonResponse
+    {
+        $user = User::find($id);
+        if (! $user) {
+            return response()->json(['message' => 'User account not found.'], 404);
+        }
+
+        $currentAdminId = auth('sanctum')->id() ?? $request->user()?->id;
+        if ($user->id === $currentAdminId) {
+            return response()->json(['message' => 'You cannot deactivate your own admin account.'], 403);
+        }
+
+        $validated = $request->validate([
+            'is_active' => 'nullable|boolean',
+        ]);
+
+        $newStatus = array_key_exists('is_active', $validated)
+            ? (bool) $validated['is_active']
+            : ! (bool) $user->is_active;
+
+        $user->is_active = $newStatus;
+        $user->save();
+
+        if (! $newStatus) {
+            $user->tokens()->delete();
+        }
+
+        return response()->json([
+            'message' => $newStatus ? 'User account has been activated.' : 'User account has been deactivated.',
+            'is_active' => (bool) $user->is_active,
+            'user_id' => $user->id,
+        ]);
     }
 }

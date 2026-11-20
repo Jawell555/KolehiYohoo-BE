@@ -27,6 +27,7 @@ class SavedUniversityController extends Controller
             ->pluck('university_id');
 
         $universities = University::where('is_approved', true)
+            ->with(['institution:institution_id,institution_name'])
             ->withCount('courses')
             ->whereIn('university_id', $ids)
             ->orderBy('name')

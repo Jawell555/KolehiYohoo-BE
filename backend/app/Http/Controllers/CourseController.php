@@ -4,8 +4,10 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers;
 
+use App\Http\Resources\CourseCategoryResource;
 use App\Http\Resources\CourseResource;
 use App\Models\Course;
+use App\Models\CourseCategory;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
@@ -19,7 +21,7 @@ class CourseController extends Controller
     {
         $query = Course::query()->with('category');
 
-        if (! $request->boolean('all')) {
+        if ($request->boolean('all') === false) {
             $query->whereHas('universities');
         }
 
@@ -29,5 +31,91 @@ class CourseController extends Controller
             ->get();
 
         return response()->json(['data' => CourseResource::collection($courses)]);
+    }
+
+    /**
+     * Admin view: return all courses with category and offering university count.
+     */
+    public function adminIndex(Request $request): JsonResponse
+    {
+        $courses = Course::query()
+            ->with('category')
+            ->withCount('universities')
+            ->orderBy('course_name')
+            ->get();
+
+        return response()->json(['data' => CourseResource::collection($courses)]);
+    }
+
+    /**
+     * List all course categories for dropdown selection.
+     */
+    public function categories(): JsonResponse
+    {
+        $categories = CourseCategory::query()
+            ->orderBy('category_name')
+            ->get();
+
+        return response()->json(['data' => CourseCategoryResource::collection($categories)]);
+    }
+
+    /**
+     * Admin creates a new course.
+     */
+    public function store(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'course_name' => 'required|string|min:2|max:200|unique:courses,course_name',
+            'completion_year' => 'nullable|integer|between:1,10',
+            'category_id' => 'required|integer|exists:course_categories,category_id',
+        ]);
+
+        $course = Course::create($validated);
+        $course->load('category')->loadCount('universities');
+
+        return response()->json([
+            'message' => 'Course created successfully.',
+            'data' => (new CourseResource($course))->resolve(),
+        ], 201);
+    }
+
+    /**
+     * Admin updates an existing course.
+     */
+    public function update(Request $request, int $id): JsonResponse
+    {
+        $course = Course::findOrFail($id);
+
+        $validated = $request->validate([
+            'course_name' => 'required|string|min:2|max:200|unique:courses,course_name,'.$id.',course_id',
+            'completion_year' => 'nullable|integer|between:1,10',
+            'category_id' => 'required|integer|exists:course_categories,category_id',
+        ]);
+
+        $course->update($validated);
+        $course->load('category')->loadCount('universities');
+
+        return response()->json([
+            'message' => 'Course updated successfully.',
+            'data' => (new CourseResource($course))->resolve(),
+        ]);
+    }
+
+    /**
+     * Admin deletes a course (only if not offered by any university).
+     */
+    public function destroy(int $id): JsonResponse
+    {
+        $course = Course::findOrFail($id);
+
+        if ($course->universities()->exists()) {
+            return response()->json([
+                'message' => 'Cannot delete a course that is currently offered by universities. Please remove it from universities first.',
+            ], 422);
+        }
+
+        $course->delete();
+
+        return response()->json(['message' => 'Course deleted successfully.']);
     }
 }
