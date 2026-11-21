@@ -16,6 +16,7 @@ use App\Models\User;
 use App\Services\CloudinaryService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
@@ -30,19 +31,23 @@ class AdminController extends Controller
      */
     public function stats(): JsonResponse
     {
-        return response()->json([
-            'total_schools' => University::where('is_approved', true)->count(),
-            'total_courses' => Course::count(),
-            'total_students' => User::where('role_id', 1)->orWhereHas('student')->count(),
-            'total_institutions' => Institution::where('is_approved', true)->count(),
-            'pending_requests' => Institution::where('is_approved', false)
-                ->whereIn('status', ['pending', 'appealed'])
-                ->count(),
-            'pending_registrations' => Institution::where('status', 'pending')->count(),
-            'pending_appeals' => Institution::where('status', 'appealed')->count(),
-            'rejected_requests' => Institution::where('status', 'rejected')->count(),
-            'pending_universities' => University::where('is_approved', false)->where('status', 'pending')->count(),
-        ]);
+        $stats = Cache::remember('admin_dashboard_stats', 30, function () {
+            return [
+                'total_schools' => University::where('is_approved', true)->count(),
+                'total_courses' => Course::count(),
+                'total_students' => User::where('role_id', 1)->orWhereHas('student')->count(),
+                'total_institutions' => Institution::where('is_approved', true)->count(),
+                'pending_requests' => Institution::where('is_approved', false)
+                    ->whereIn('status', ['pending', 'appealed'])
+                    ->count(),
+                'pending_registrations' => Institution::where('status', 'pending')->count(),
+                'pending_appeals' => Institution::where('status', 'appealed')->count(),
+                'rejected_requests' => Institution::where('status', 'rejected')->count(),
+                'pending_universities' => University::where('is_approved', false)->where('status', 'pending')->count(),
+            ];
+        });
+
+        return response()->json($stats);
     }
 
     /**
@@ -310,11 +315,13 @@ class AdminController extends Controller
 
         // Only modify or delete Cloudinary assets if cover_image_url was explicitly sent (MEDIA-01)
         if ($coverFieldPresent) {
-            if (! empty($newCoverImageUrl) && $newCoverImageUrl !== $oldCoverImageUrl) {
+            $oldPublicId = $oldCoverImageUrl ? $cloudinary->extractPublicId($oldCoverImageUrl) : null;
+            if (! empty($newCoverImageUrl)) {
                 if ($newPublicId) {
                     $cloudinary->confirmAsset($newPublicId);
                 }
-                if (! empty($oldCoverImageUrl)) {
+                // Never delete the asset if the new image shares the same Cloudinary public ID
+                if (! empty($oldCoverImageUrl) && $oldPublicId && $oldPublicId !== $newPublicId) {
                     $cloudinary->deleteByUrl($oldCoverImageUrl);
                 }
             } elseif (empty($newCoverImageUrl) && ! empty($oldCoverImageUrl)) {
@@ -402,12 +409,15 @@ class AdminController extends Controller
             // Confirm new Cloudinary image and delete old one if cover_image_url changed
             if (array_key_exists('cover_image_url', $changes)) {
                 $newCoverImageUrl = $changes['cover_image_url'];
-                if (! empty($newCoverImageUrl) && $newCoverImageUrl !== $oldCoverImageUrl) {
-                    $newPublicId = $cloudinary->extractPublicId($newCoverImageUrl);
+                $newPublicId = $newCoverImageUrl ? $cloudinary->extractPublicId($newCoverImageUrl) : null;
+                $oldPublicId = $oldCoverImageUrl ? $cloudinary->extractPublicId($oldCoverImageUrl) : null;
+
+                if (! empty($newCoverImageUrl)) {
                     if ($newPublicId) {
                         $cloudinary->confirmAsset($newPublicId);
                     }
-                    if (! empty($oldCoverImageUrl)) {
+                    // Never delete the asset if the new image shares the same Cloudinary public ID
+                    if (! empty($oldCoverImageUrl) && $oldPublicId && $oldPublicId !== $newPublicId) {
                         $cloudinary->deleteByUrl($oldCoverImageUrl);
                     }
                 } elseif (empty($newCoverImageUrl) && ! empty($oldCoverImageUrl)) {
@@ -430,6 +440,14 @@ class AdminController extends Controller
                     'rejection_reason' => null,
                 ]);
             });
+
+            // Confirm new Cloudinary image so temporary tag is removed
+            if (! empty($university->cover_image_url)) {
+                $publicId = $cloudinary->extractPublicId($university->cover_image_url);
+                if ($publicId) {
+                    $cloudinary->confirmAsset($publicId);
+                }
+            }
 
             return response()->json([
                 'message' => "University '{$university->name}' has been approved successfully.",
@@ -545,40 +563,34 @@ class AdminController extends Controller
         $reviewsCounts = [];
         if (! empty($studentIds)) {
             try {
-                if (Schema::hasTable('saved_universities')) {
-                    $savedCounts = DB::table('saved_universities')
-                        ->whereIn('student_id', $studentIds)
-                        ->selectRaw('student_id, count(*) as count')
-                        ->groupBy('student_id')
-                        ->pluck('count', 'student_id')
-                        ->all();
-                }
+                $savedCounts = DB::table('saved_universities')
+                    ->whereIn('student_id', $studentIds)
+                    ->selectRaw('student_id, count(*) as count')
+                    ->groupBy('student_id')
+                    ->pluck('count', 'student_id')
+                    ->all();
             } catch (\Throwable $e) {
                 Log::warning('Failed to query saved_universities count: '.$e->getMessage());
             }
 
             try {
-                if (Schema::hasTable('saved_courses')) {
-                    $savedCoursesCounts = DB::table('saved_courses')
-                        ->whereIn('student_id', $studentIds)
-                        ->selectRaw('student_id, count(*) as count')
-                        ->groupBy('student_id')
-                        ->pluck('count', 'student_id')
-                        ->all();
-                }
+                $savedCoursesCounts = DB::table('saved_courses')
+                    ->whereIn('student_id', $studentIds)
+                    ->selectRaw('student_id, count(*) as count')
+                    ->groupBy('student_id')
+                    ->pluck('count', 'student_id')
+                    ->all();
             } catch (\Throwable $e) {
                 Log::warning('Failed to query saved_courses count: '.$e->getMessage());
             }
 
             try {
-                if (Schema::hasTable('reviews') && Schema::hasColumn('reviews', 'student_id')) {
-                    $reviewsCounts = DB::table('reviews')
-                        ->whereIn('student_id', $studentIds)
-                        ->selectRaw('student_id, count(*) as count')
-                        ->groupBy('student_id')
-                        ->pluck('count', 'student_id')
-                        ->all();
-                }
+                $reviewsCounts = DB::table('reviews')
+                    ->whereIn('student_id', $studentIds)
+                    ->selectRaw('student_id, count(*) as count')
+                    ->groupBy('student_id')
+                    ->pluck('count', 'student_id')
+                    ->all();
             } catch (\Throwable $e) {
                 Log::warning('Failed to query reviews count: '.$e->getMessage());
             }

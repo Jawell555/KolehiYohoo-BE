@@ -10,6 +10,7 @@ use App\Models\Course;
 use App\Models\CourseCategory;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 
 class CourseController extends Controller
 {
@@ -19,18 +20,25 @@ class CourseController extends Controller
      */
     public function index(Request $request): JsonResponse
     {
-        $query = Course::query()->with('category');
+        $all = $request->boolean('all');
+        $cacheKey = $all ? 'catalog_courses_all' : 'catalog_courses_active';
 
-        if ($request->boolean('all') === false) {
-            $query->whereHas('universities');
-        }
+        $data = Cache::remember($cacheKey, now()->addHours(6), function () use ($all) {
+            $query = Course::query()->with('category');
 
-        $courses = $query
-            ->withCount('universities')
-            ->orderBy('course_name')
-            ->get();
+            if (! $all) {
+                $query->whereHas('universities');
+            }
 
-        return response()->json(['data' => CourseResource::collection($courses)]);
+            $courses = $query
+                ->withCount('universities')
+                ->orderBy('course_name')
+                ->get();
+
+            return CourseResource::collection($courses)->resolve();
+        });
+
+        return response()->json(['data' => $data]);
     }
 
     /**
@@ -52,11 +60,15 @@ class CourseController extends Controller
      */
     public function categories(): JsonResponse
     {
-        $categories = CourseCategory::query()
-            ->orderBy('category_name')
-            ->get();
+        $data = Cache::remember('catalog_course_categories', now()->addHours(12), function () {
+            $categories = CourseCategory::query()
+                ->orderBy('category_name')
+                ->get();
 
-        return response()->json(['data' => CourseCategoryResource::collection($categories)]);
+            return CourseCategoryResource::collection($categories)->resolve();
+        });
+
+        return response()->json(['data' => $data]);
     }
 
     /**

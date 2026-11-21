@@ -63,7 +63,7 @@ class CloudinaryService
         try {
             $response = Http::withBasicAuth((string) $this->apiKey, (string) $this->apiSecret)
                 ->timeout(15)
-                ->post("https://api.cloudinary.com/v1_1/{$this->cloudName}/tags", [
+                ->post("https://api.cloudinary.com/v1_1/{$this->cloudName}/image/tags", [
                     'tag' => $tag,
                     'public_ids' => array_values($publicIds),
                     'command' => 'remove',
