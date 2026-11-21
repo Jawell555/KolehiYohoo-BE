@@ -36,4 +36,9 @@ class Student extends Model
     {
         return $this->belongsTo(User::class, 'user_id');
     }
+
+    public function reviews()
+    {
+        return $this->hasMany(Review::class, 'student_id', 'student_id');
+    }
 }

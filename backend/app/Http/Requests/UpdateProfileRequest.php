@@ -20,6 +20,7 @@ class UpdateProfileRequest extends FormRequest
     public function rules(): array
     {
         return [
+            'institution_name' => ['nullable', 'string', 'min:2', 'max:150'],
             'first_name' => ['nullable', 'string', 'min:1', 'max:50'],
             'last_name' => ['nullable', 'string', 'min:1', 'max:50'],
             'email' => ['nullable', 'string', 'email', 'max:255'],

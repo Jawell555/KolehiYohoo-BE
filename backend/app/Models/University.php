@@ -105,9 +105,17 @@ class University extends Model
             ? 'Edit University'
             : (! $this->is_approved && $this->status === 'pending' ? 'Application' : null);
 
+        $isSchoolCreated = $this->institution_id !== null;
+        $institutionName = $this->relationLoaded('institution') ? $this->institution?->institution_name : null;
+        $creatorType = $isSchoolCreated ? 'institution' : 'admin';
+        $creatorLabel = $isSchoolCreated ? 'Institution Created' : 'Admin Created';
+
         return [
             'id' => $this->university_id,
             'institution_id' => $this->institution_id,
+            'created_by' => $creatorType,
+            'creator_label' => $creatorLabel,
+            'institution_name' => $institutionName,
             'name' => $this->name,
             'abbreviation' => $this->abbreviation ?: $this->name,
             'cover_image_url' => $this->cover_image_url,

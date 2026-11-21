@@ -106,12 +106,14 @@ class UniversityAnalyticsService
 
         // Real counts from primary database tables
         $savedByStudents = DB::table('saved_universities')->where('university_id', $universityId)->count();
-        $reviewsCount = DB::table('reviews')->where('university_id', $universityId)->where('is_approved', true)->count();
-        $positiveCount = DB::table('reviews')
+        $reviewStats = DB::table('reviews')
             ->where('university_id', $universityId)
             ->where('is_approved', true)
-            ->where('sentiment', 'positive')
-            ->count();
+            ->selectRaw("COUNT(*) as total_count, COALESCE(SUM(CASE WHEN sentiment = 'positive' THEN 1 ELSE 0 END), 0) as positive_count")
+            ->first();
+
+        $reviewsCount = (int) ($reviewStats->total_count ?? 0);
+        $positiveCount = (int) ($reviewStats->positive_count ?? 0);
 
         $avgRating = $reviewsCount > 0
             ? round(1.0 + (($positiveCount / $reviewsCount) * 4.0), 1)
@@ -124,10 +126,17 @@ class UniversityAnalyticsService
         if ($sinceDate !== null) {
             $viewsQuery->where('date', '>=', $sinceDate);
         }
-        $periodViews = (int) $viewsQuery->sum('views');
-        $programViews = (int) (clone $viewsQuery)->sum('program_views');
-        $locationViews = (int) (clone $viewsQuery)->sum('location_views');
-        $directoryViews = (int) (clone $viewsQuery)->sum('directory_views');
+        $viewsTotals = (clone $viewsQuery)->selectRaw('
+            COALESCE(SUM(views), 0) as total_views,
+            COALESCE(SUM(program_views), 0) as program_views,
+            COALESCE(SUM(location_views), 0) as location_views,
+            COALESCE(SUM(directory_views), 0) as directory_views
+        ')->first();
+
+        $periodViews = (int) ($viewsTotals->total_views ?? 0);
+        $programViews = (int) ($viewsTotals->program_views ?? 0);
+        $locationViews = (int) ($viewsTotals->location_views ?? 0);
+        $directoryViews = (int) ($viewsTotals->directory_views ?? 0);
 
         // Attributed distribution fallback
         $attributedTotal = $programViews + $locationViews + $directoryViews;
