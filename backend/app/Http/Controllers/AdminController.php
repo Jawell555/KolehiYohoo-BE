@@ -281,6 +281,78 @@ class AdminController extends Controller
     /**
      * Update school / university details.
      */
+    public function createUniversity(Request $request, CloudinaryService $cloudinary): JsonResponse
+    {
+        $validated = $request->validate([
+            'name' => 'required|string|min:2|max:100',
+            'abbreviation' => 'nullable|string|max:15',
+            'cover_image_url' => 'nullable|url:http,https|max:500',
+            'cover_image_public_id' => 'nullable|string|max:255',
+            'institution_type' => 'required|string|max:50',
+            'address' => 'nullable|string|max:150',
+            'website' => 'nullable|url:http,https|max:120',
+            'graduate_programs' => 'nullable|string|max:2000',
+            'latitude' => 'nullable|numeric|between:-90,90',
+            'longitude' => 'nullable|numeric|between:-180,180',
+            'course_ids' => 'nullable|array',
+            'course_ids.*' => 'integer|exists:courses,course_id',
+        ]);
+
+        $duplicateName = University::whereRaw('LOWER(name) = ?', [strtolower(trim($validated['name']))])->exists();
+        if ($duplicateName) {
+            return response()->json(['message' => 'A university with this name already exists.'], 409);
+        }
+
+        $courseIds = $validated['course_ids'] ?? [];
+        unset($validated['course_ids'], $validated['cover_image_public_id']);
+
+        $university = University::create([
+            ...$validated,
+            'institution_id' => null,
+            'abbreviation' => $validated['abbreviation'] ?? $validated['name'],
+            'is_approved' => true,
+            'status' => 'approved',
+            'edit_status' => null,
+            'rejection_reason' => null,
+            'updated_by' => $request->user()->id,
+        ]);
+
+        if (! empty($courseIds)) {
+            $university->courses()->sync($courseIds);
+        }
+
+        if (! empty($validated['cover_image_url'])) {
+            $publicId = $cloudinary->extractPublicId($validated['cover_image_url']);
+            if ($publicId) {
+                $cloudinary->confirmAsset($publicId);
+            }
+        }
+
+        return response()->json([
+            'message' => 'University created successfully.',
+            'data' => (new UniversityResource($university->fresh('courses.category')))->resolve(),
+        ], 201);
+    }
+
+    public function deleteUniversity(int $id): JsonResponse
+    {
+        $university = University::find($id);
+        if (! $university) {
+            return response()->json(['message' => 'University not found.'], 404);
+        }
+
+        $university->courses()->detach();
+        $university->delete();
+
+        return response()->json([
+            'message' => 'University deleted successfully.',
+            'university_id' => $id,
+        ]);
+    }
+
+    /**
+     * Update school / university details.
+     */
     public function updateUniversity(Request $request, int $id, CloudinaryService $cloudinary): JsonResponse
     {
         $university = University::find($id);
@@ -299,6 +371,8 @@ class AdminController extends Controller
             'graduate_programs' => 'nullable|string|max:2000',
             'latitude' => 'nullable|numeric|between:-90,90',
             'longitude' => 'nullable|numeric|between:-180,180',
+            'course_ids' => 'nullable|array',
+            'course_ids.*' => 'integer|exists:courses,course_id',
         ]);
 
         $oldCoverImageUrl = $university->cover_image_url;
@@ -311,7 +385,14 @@ class AdminController extends Controller
             unset($validated['cover_image_url']);
         }
 
+        $courseIds = array_key_exists('course_ids', $validated) ? $validated['course_ids'] : null;
+        unset($validated['course_ids']);
+
         $university->update($validated);
+
+        if (is_array($courseIds)) {
+            $university->courses()->sync($courseIds);
+        }
 
         // Only modify or delete Cloudinary assets if cover_image_url was explicitly sent (MEDIA-01)
         if ($coverFieldPresent) {

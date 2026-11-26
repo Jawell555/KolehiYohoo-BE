@@ -76,6 +76,8 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () {
         Route::match(['patch', 'delete'], '/institutions/{id}/reject', [AdminController::class, 'rejectInstitution'])->whereNumber('id');
         Route::get('/institutions/{id}/document', [AdminController::class, 'viewDocument'])->whereNumber('id');
         Route::get('/institutions/{id}/appeal-document', [AdminController::class, 'viewAppealDocument'])->whereNumber('id');
+        Route::post('/universities', [AdminController::class, 'createUniversity']);
+        Route::delete('/universities/{id}', [AdminController::class, 'deleteUniversity'])->whereNumber('id');
         Route::put('/universities/{id}', [AdminController::class, 'updateUniversity'])->whereNumber('id');
         Route::post('/universities/{id}/sync-reviews', [ReviewController::class, 'syncReviews'])->whereNumber('id');
         Route::post('/sync-all-reviews', [ReviewController::class, 'syncAllReviews']);
@@ -84,6 +86,7 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () {
         Route::match(['patch', 'delete'], '/universities/{id}/reject', [AdminController::class, 'rejectPendingUniversity'])->whereNumber('id');
         Route::get('/courses', [CourseController::class, 'adminIndex']);
         Route::get('/course-categories', [CourseController::class, 'categories']);
+        Route::post('/courses/bulk', [CourseController::class, 'bulkStore']);
         Route::post('/courses', [CourseController::class, 'store']);
         Route::put('/courses/{id}', [CourseController::class, 'update'])->whereNumber('id');
         Route::delete('/courses/{id}', [CourseController::class, 'destroy'])->whereNumber('id');

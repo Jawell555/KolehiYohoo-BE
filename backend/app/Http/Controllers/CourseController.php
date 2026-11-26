@@ -11,6 +11,7 @@ use App\Models\CourseCategory;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 
 class CourseController extends Controller
 {
@@ -69,6 +70,56 @@ class CourseController extends Controller
         });
 
         return response()->json(['data' => $data]);
+    }
+
+    /**
+     * Admin bulk-imports courses and creates missing discipline categories.
+     */
+    public function bulkStore(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'courses' => 'required|array|min:1|max:1000',
+            'courses.*.course_name' => 'required|string|min:2|max:200',
+            'courses.*.category_name' => 'required|string|min:2|max:100',
+            'courses.*.completion_year' => 'nullable|integer|between:1,10',
+        ]);
+
+        $created = 0;
+        $skipped = 0;
+
+        DB::transaction(function () use ($validated, &$created, &$skipped) {
+            foreach ($validated['courses'] as $item) {
+                $courseName = trim(preg_replace('/\s+/u', ' ', $item['course_name']));
+                $categoryName = trim(preg_replace('/\s+/u', ' ', $item['category_name']));
+
+                $category = CourseCategory::whereRaw('LOWER(category_name) = ?', [mb_strtolower($categoryName)])->first();
+                if (! $category) {
+                    $category = CourseCategory::create(['category_name' => $categoryName]);
+                }
+
+                if (Course::whereRaw('LOWER(course_name) = ?', [mb_strtolower($courseName)])->exists()) {
+                    $skipped++;
+                    continue;
+                }
+
+                Course::create([
+                    'course_name' => $courseName,
+                    'category_id' => $category->category_id,
+                    'completion_year' => $item['completion_year'] ?? 4,
+                ]);
+                $created++;
+            }
+        });
+
+        Cache::forget('catalog_courses_all');
+        Cache::forget('catalog_courses_active');
+        Cache::forget('catalog_course_categories');
+
+        return response()->json([
+            'message' => "Imported {$created} course(s); skipped {$skipped} duplicate(s).",
+            'created' => $created,
+            'skipped' => $skipped,
+        ]);
     }
 
     /**
