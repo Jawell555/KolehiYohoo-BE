@@ -6,6 +6,7 @@ use App\Services\CloudinaryService;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
 
 class University extends Model
 {
@@ -71,6 +72,56 @@ class University extends Model
     public function courses()
     {
         return $this->belongsToMany(Course::class, 'course_offerings', 'university_id', 'course_id');
+    }
+
+    public function requirements()
+    {
+        return $this->hasMany(Requirement::class, 'university_id', 'university_id');
+    }
+
+    public function requirementTypes()
+    {
+        return $this->belongsToMany(RequirementType::class, 'requirements', 'university_id', 'req_type_id');
+    }
+
+    /**
+     * Sync requirements table rows for this university, generating req_id manually
+     * because requirements.req_id is not auto-incrementing in PostgreSQL.
+     *
+     * @param  array<int, int|string>  $reqTypeIds
+     */
+    public function syncRequirements(array $reqTypeIds): void
+    {
+        $targetIds = collect($reqTypeIds)
+            ->map(fn ($id) => (int) $id)
+            ->filter(fn (int $id) => $id > 0)
+            ->unique()
+            ->values();
+
+        DB::transaction(function () use ($targetIds): void {
+            $this->requirements()
+                ->whereNotIn('req_type_id', $targetIds->all())
+                ->delete();
+
+            $existingIds = $this->requirements()
+                ->pluck('req_type_id')
+                ->map(fn ($id) => (int) $id)
+                ->all();
+
+            $toInsert = $targetIds->reject(fn (int $id) => in_array($id, $existingIds, true))->values();
+
+            if ($toInsert->isNotEmpty()) {
+                $nextId = ((int) Requirement::query()->max('req_id')) + 1;
+                foreach ($toInsert as $reqTypeId) {
+                    Requirement::create([
+                        'req_id' => $nextId,
+                        'university_id' => $this->university_id,
+                        'req_type_id' => $reqTypeId,
+                    ]);
+                    $nextId++;
+                }
+            }
+        });
     }
 
     public function institution()

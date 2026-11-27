@@ -31,7 +31,7 @@ class UniversityController extends Controller
     public function index(Request $request): AnonymousResourceCollection|JsonResponse
     {
         $query = University::query()
-            ->with(['institution:institution_id,institution_name'])
+            ->with(['institution:institution_id,institution_name', 'courses.category', 'requirementTypes'])
             ->where('is_approved', true)
             ->withCount('courses')
             ->orderBy('name');
@@ -196,7 +196,7 @@ class UniversityController extends Controller
      */
     public function show(Request $request, int $id, UniversityAnalyticsService $analyticsService): JsonResponse
     {
-        $university = University::with(['courses.category', 'institution:institution_id,institution_name'])
+        $university = University::with(['courses.category', 'requirementTypes', 'institution:institution_id,institution_name'])
             ->withCount('courses')
             ->where('is_approved', true)
             ->find($id);

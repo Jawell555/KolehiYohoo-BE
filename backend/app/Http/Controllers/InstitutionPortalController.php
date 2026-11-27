@@ -6,9 +6,11 @@ namespace App\Http\Controllers;
 
 use App\Http\Resources\CourseResource;
 use App\Http\Resources\InstitutionResource;
+use App\Http\Resources\RequirementTypeResource;
 use App\Http\Resources\UniversityResource;
 use App\Models\Course;
 use App\Models\InstitutionAppeal;
+use App\Models\RequirementType;
 use App\Models\University;
 use App\Services\UniversityAnalyticsService;
 use Illuminate\Http\JsonResponse;
@@ -29,7 +31,7 @@ class InstitutionPortalController extends Controller
             return response()->json(['message' => 'Approved institution account required.'], 403);
         }
 
-        $query = University::with('courses.category')
+        $query = University::with(['courses.category', 'requirementTypes'])
             ->where('institution_id', $institution->institution_id)
             ->latest('university_id');
 
@@ -105,9 +107,11 @@ class InstitutionPortalController extends Controller
             'longitude' => 'nullable|numeric|between:-180,180',
             'course_ids' => 'nullable|array',
             'course_ids.*' => 'integer|exists:courses,course_id',
+            'requirement_ids' => 'nullable|array',
+            'requirement_ids.*' => 'integer|exists:requirement_types,req_type_id',
         ]);
 
-        $updateData = collect($validated)->except(['university_id', 'course_ids'])->toArray();
+        $updateData = collect($validated)->except(['university_id', 'course_ids', 'requirement_ids'])->toArray();
 
         // If the university is already approved and live:
         if ($university->is_approved) {
@@ -138,6 +142,14 @@ class InstitutionPortalController extends Controller
                 }
             }
 
+            if (array_key_exists('requirement_ids', $validated) && is_array($validated['requirement_ids'])) {
+                $currentReqIds = $university->requirements()->pluck('req_type_id')->map(fn ($id) => (int) $id)->sort()->values()->all();
+                $newReqIds = collect($validated['requirement_ids'])->map(fn ($id) => (int) $id)->sort()->values()->all();
+                if ($currentReqIds !== $newReqIds) {
+                    $pendingChanges['requirement_ids'] = $validated['requirement_ids'];
+                }
+            }
+
             if ($university->isDirty()) {
                 $university->updated_by = $request->user()->id;
                 $university->save();
@@ -147,7 +159,7 @@ class InstitutionPortalController extends Controller
             if (empty($pendingChanges)) {
                 return response()->json([
                     'message' => 'School profile updated successfully.',
-                    'university' => (new UniversityResource($university->fresh('courses.category')))->resolve(),
+                    'university' => (new UniversityResource($university->fresh(['courses.category', 'requirementTypes'])))->resolve(),
                 ]);
             }
 
@@ -165,7 +177,7 @@ class InstitutionPortalController extends Controller
 
             return response()->json([
                 'message' => 'University edit request submitted successfully and queued for administrator approval.',
-                'university' => (new UniversityResource($university->fresh('courses.category')))->resolve(),
+                'university' => (new UniversityResource($university->fresh(['courses.category', 'requirementTypes'])))->resolve(),
             ]);
         }
 
@@ -178,9 +190,13 @@ class InstitutionPortalController extends Controller
             $university->courses()->sync($validated['course_ids']);
         }
 
+        if (array_key_exists('requirement_ids', $validated) && is_array($validated['requirement_ids'])) {
+            $university->syncRequirements($validated['requirement_ids']);
+        }
+
         return response()->json([
             'message' => 'School profile updated successfully.',
-            'university' => (new UniversityResource($university->fresh('courses.category')))->resolve(),
+            'university' => (new UniversityResource($university->fresh(['courses.category', 'requirementTypes'])))->resolve(),
         ]);
     }
 
@@ -294,6 +310,135 @@ class InstitutionPortalController extends Controller
             'message' => 'Program removed from offering',
             'courses' => $courses,
             'university' => $courses,
+        ]);
+    }
+
+    /**
+     * Add a requirement type to this university's requirements table.
+     */
+    public function addRequirement(Request $request): JsonResponse
+    {
+        $institution = $request->user()->institution;
+
+        if (! $institution || ! $institution->is_approved) {
+            return response()->json(['message' => 'Approved institution account required.'], 403);
+        }
+
+        $validated = $request->validate([
+            'req_type_id' => 'required|integer|exists:requirement_types,req_type_id',
+            'university_id' => 'nullable|integer',
+        ]);
+
+        $university = University::where('institution_id', $institution->institution_id)
+            ->when($validated['university_id'] ?? null, fn ($query, $id) => $query->where('university_id', $id))
+            ->firstOrFail();
+
+        $reqTypeId = (int) $validated['req_type_id'];
+
+        if ($university->is_approved) {
+            $pending = $university->pending_edit ?? [];
+            $currentReqIds = $pending['requirement_ids'] ?? $university->requirements()->pluck('req_type_id')->map(fn ($id) => (int) $id)->all();
+            if (! in_array($reqTypeId, $currentReqIds, true)) {
+                $currentReqIds[] = $reqTypeId;
+            }
+            $pending['requirement_ids'] = array_values(array_unique(array_map('intval', $currentReqIds)));
+            $pending['submitted_at'] = now()->toISOString();
+
+            $university->update([
+                'pending_edit' => $pending,
+                'edit_status' => 'pending',
+                'edit_rejection_reason' => null,
+                'updated_by' => $request->user()->id,
+            ]);
+
+            $requirements = RequirementTypeResource::collection(
+                $university->fresh('requirementTypes')->requirementTypes->sortBy('requirement', SORT_NATURAL | SORT_FLAG_CASE)->values()
+            );
+
+            $proposedRequirements = RequirementTypeResource::collection(
+                RequirementType::query()->whereIn('req_type_id', $pending['requirement_ids'])->orderBy('requirement')->get()
+            );
+
+            return response()->json([
+                'message' => 'Requirement addition submitted and queued for administrator approval.',
+                'requirements' => $requirements,
+                'proposed_requirements' => $proposedRequirements,
+                'edit_status' => 'pending',
+            ]);
+        }
+
+        $existingIds = $university->requirements()->pluck('req_type_id')->map(fn ($id) => (int) $id)->all();
+        if (! in_array($reqTypeId, $existingIds, true)) {
+            $existingIds[] = $reqTypeId;
+        }
+        $university->syncRequirements($existingIds);
+
+        $requirements = RequirementTypeResource::collection(
+            $university->fresh('requirementTypes')->requirementTypes->sortBy('requirement', SORT_NATURAL | SORT_FLAG_CASE)->values()
+        );
+
+        return response()->json([
+            'message' => 'Requirement added successfully.',
+            'requirements' => $requirements,
+        ]);
+    }
+
+    /**
+     * Remove a requirement type from this university's requirements table.
+     */
+    public function removeRequirement(Request $request, int $reqTypeId): JsonResponse
+    {
+        $institution = $request->user()->institution;
+
+        if (! $institution || ! $institution->is_approved) {
+            return response()->json(['message' => 'Approved institution account required.'], 403);
+        }
+
+        $university = University::where('institution_id', $institution->institution_id)
+            ->when($request->input('university_id') ?? $request->query('university_id'), fn ($query, $id) => $query->where('university_id', $id))
+            ->firstOrFail();
+
+        if ($university->is_approved) {
+            $pending = $university->pending_edit ?? [];
+            $currentReqIds = $pending['requirement_ids'] ?? $university->requirements()->pluck('req_type_id')->map(fn ($id) => (int) $id)->all();
+            $pending['requirement_ids'] = array_values(array_filter(
+                array_map('intval', $currentReqIds),
+                fn (int $id) => $id !== $reqTypeId
+            ));
+            $pending['submitted_at'] = now()->toISOString();
+
+            $university->update([
+                'pending_edit' => $pending,
+                'edit_status' => 'pending',
+                'edit_rejection_reason' => null,
+                'updated_by' => $request->user()->id,
+            ]);
+
+            $requirements = RequirementTypeResource::collection(
+                $university->fresh('requirementTypes')->requirementTypes->sortBy('requirement', SORT_NATURAL | SORT_FLAG_CASE)->values()
+            );
+
+            $proposedRequirements = RequirementTypeResource::collection(
+                RequirementType::query()->whereIn('req_type_id', $pending['requirement_ids'])->orderBy('requirement')->get()
+            );
+
+            return response()->json([
+                'message' => 'Requirement removal submitted and queued for administrator approval.',
+                'requirements' => $requirements,
+                'proposed_requirements' => $proposedRequirements,
+                'edit_status' => 'pending',
+            ]);
+        }
+
+        $university->requirements()->where('req_type_id', $reqTypeId)->delete();
+
+        $requirements = RequirementTypeResource::collection(
+            $university->fresh('requirementTypes')->requirementTypes->sortBy('requirement', SORT_NATURAL | SORT_FLAG_CASE)->values()
+        );
+
+        return response()->json([
+            'message' => 'Requirement removed successfully.',
+            'requirements' => $requirements,
         ]);
     }
 
@@ -432,6 +577,8 @@ class InstitutionPortalController extends Controller
             'longitude' => 'nullable|numeric|between:-180,180',
             'course_ids' => 'nullable|array',
             'course_ids.*' => 'integer|exists:courses,course_id',
+            'requirement_ids' => 'nullable|array',
+            'requirement_ids.*' => 'integer|exists:requirement_types,req_type_id',
         ]);
 
         // Prevent duplicate campus names under the same institution
@@ -469,9 +616,13 @@ class InstitutionPortalController extends Controller
                 $university->courses()->sync($validated['course_ids']);
             }
 
+            if (! empty($validated['requirement_ids'])) {
+                $university->syncRequirements($validated['requirement_ids']);
+            }
+
             return response()->json([
                 'message' => 'University request submitted successfully. Our administration team will review it.',
-                'university' => (new UniversityResource($university->fresh('courses.category')))->resolve(),
+                'university' => (new UniversityResource($university->fresh(['courses.category', 'requirementTypes'])))->resolve(),
             ], 201);
         });
     }
