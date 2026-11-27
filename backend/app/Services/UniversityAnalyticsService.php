@@ -332,20 +332,21 @@ class UniversityAnalyticsService
             ->where('students.address', '!=', '')
             ->pluck('students.address');
 
-        if ($rawAddresses->isEmpty() || $rawAddresses->count() < 3) {
-            return [];
-        }
+        $regionCounts = [
+            'Metro Manila (NCR)' => 0,
+            'Calabarzon (Region IV-A)' => 0,
+            'Central Luzon (Region III)' => 0,
+            'Northern Luzon' => 0,
+            'Bicol Region (Region V)' => 0,
+            'Visayas' => 0,
+            'Mindanao' => 0,
+        ];
 
-        $regionCounts = [];
         foreach ($rawAddresses as $address) {
             $region = $this->normalizeToBroadRegion((string) $address);
             if ($region !== null) {
                 $regionCounts[$region] = ($regionCounts[$region] ?? 0) + 1;
             }
-        }
-
-        if (empty($regionCounts)) {
-            return [];
         }
 
         arsort($regionCounts);
