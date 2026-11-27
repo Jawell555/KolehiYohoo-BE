@@ -20,6 +20,11 @@ Schedule::command('cloudinary:cleanup-temp --days=1')
     ->withoutOverlapping()
     ->runInBackground();
 
+// Automatically purge documents for rejected institutions older than 30 days daily at 02:30
+Schedule::command('institutions:cleanup-stale-docs --days=30')
+    ->dailyAt('02:30')
+    ->withoutOverlapping()
+    ->runInBackground();
 
 // Schedule::call(function () {
 //     \Illuminate\Support\Facades\Log::info('--- SCHEDULER HEARTBEAT TEST ---');

@@ -33,6 +33,9 @@ class InstitutionResource extends JsonResource
             'rejection_reason' => $this->rejection_reason,
             'rejected_at' => $this->rejected_at?->toISOString(),
             'appeal_document_url' => $this->appeal_document_url,
+            'appeal_document_original_name' => $this->relationLoaded('appeals')
+                ? $this->appeals->first()?->document_original_name
+                : $this->latestAppeal?->document_original_name,
             'appeal_notes' => $this->appeal_notes,
             'appealed_at' => $this->appealed_at ? Carbon::parse($this->appealed_at)->toISOString() : null,
             'created_at' => $this->created_at?->toISOString(),

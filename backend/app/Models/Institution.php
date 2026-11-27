@@ -53,6 +53,10 @@ class Institution extends Model
             return null;
         }
 
+        if (str_starts_with($this->document_path, 'http://') || str_starts_with($this->document_path, 'https://')) {
+            return $this->document_path;
+        }
+
         return url('/api/admin/institutions/'.$this->institution_id.'/document');
     }
 

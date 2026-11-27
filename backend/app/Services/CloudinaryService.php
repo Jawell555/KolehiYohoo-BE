@@ -4,8 +4,10 @@ declare(strict_types=1);
 
 namespace App\Services;
 
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
+use Throwable;
 
 class CloudinaryService
 {
@@ -81,7 +83,7 @@ class CloudinaryService
             }
 
             return true;
-        } catch (\Throwable $e) {
+        } catch (Throwable $e) {
             Log::error('Cloudinary removeTag error: '.$e->getMessage(), [
                 'tag' => $tag,
                 'public_ids' => $publicIds,
@@ -94,16 +96,18 @@ class CloudinaryService
     /**
      * Delete an asset from Cloudinary by its public ID.
      */
-    public function deleteAsset(string $publicId): bool
+    public function deleteAsset(string $publicId, string $resourceType = 'image'): bool
     {
         if (! $this->isConfigured() || empty($publicId)) {
             return false;
         }
 
+        $normalizedType = in_array($resourceType, ['image', 'raw', 'video'], true) ? $resourceType : 'image';
+
         try {
             $response = Http::withBasicAuth((string) $this->apiKey, (string) $this->apiSecret)
                 ->timeout(15)
-                ->post("https://api.cloudinary.com/v1_1/{$this->cloudName}/image/destroy", [
+                ->post("https://api.cloudinary.com/v1_1/{$this->cloudName}/{$normalizedType}/destroy", [
                     'public_id' => $publicId,
                     'invalidate' => true,
                 ]);
@@ -113,6 +117,7 @@ class CloudinaryService
                     'status' => $response->status(),
                     'body' => $response->body(),
                     'public_id' => $publicId,
+                    'resource_type' => $normalizedType,
                 ]);
 
                 return false;
@@ -121,9 +126,10 @@ class CloudinaryService
             $result = $response->json('result');
 
             return $result === 'ok' || $result === 'not found';
-        } catch (\Throwable $e) {
+        } catch (Throwable $e) {
             Log::error('Cloudinary deleteAsset error: '.$e->getMessage(), [
                 'public_id' => $publicId,
+                'resource_type' => $normalizedType,
             ]);
 
             return false;
@@ -160,7 +166,7 @@ class CloudinaryService
             }
 
             return (array) ($response->json('deleted') ?? []);
-        } catch (\Throwable $e) {
+        } catch (Throwable $e) {
             Log::error('Cloudinary deleteAssets error: '.$e->getMessage());
 
             return [];
@@ -172,12 +178,30 @@ class CloudinaryService
      */
     public function deleteByUrl(string $url): bool
     {
-        $publicId = $this->extractPublicId($url);
+        $resourceType = $this->extractResourceType($url);
+        $publicId = $this->extractPublicId($url, $resourceType !== 'raw');
         if (! $publicId) {
             return false;
         }
 
-        return $this->deleteAsset($publicId);
+        return $this->deleteAsset($publicId, $resourceType);
+    }
+
+    /**
+     * Determine the Cloudinary resource type ("image", "raw", or "video") from an asset URL.
+     */
+    public function extractResourceType(string $url): string
+    {
+        $path = parse_url($url, PHP_URL_PATH);
+        if (! $path) {
+            return 'image';
+        }
+
+        if (preg_match('~/(image|raw|video)/upload/~', $path, $matches)) {
+            return $matches[1];
+        }
+
+        return 'image';
     }
 
     /**
@@ -218,7 +242,7 @@ class CloudinaryService
             }
 
             return $publicIds;
-        } catch (\Throwable $e) {
+        } catch (Throwable $e) {
             Log::error('Cloudinary search orphaned assets error: '.$e->getMessage());
 
             return [];
@@ -228,7 +252,7 @@ class CloudinaryService
     /**
      * Safely extract the Cloudinary public ID from a standard or transformed Cloudinary asset URL.
      */
-    public function extractPublicId(string $url): ?string
+    public function extractPublicId(string $url, ?bool $stripExtension = null): ?string
     {
         if (! str_contains($url, 'cloudinary.com')) {
             return null;
@@ -270,7 +294,73 @@ class CloudinaryService
         }
 
         $fullPathWithExtension = implode('/', $publicIdSegments);
+        $shouldStripExtension = $stripExtension ?? ($this->extractResourceType($url) !== 'raw');
 
-        return preg_replace('/\.[^.]+$/', '', $fullPathWithExtension);
+        return $shouldStripExtension
+            ? preg_replace('/\.[^.]+$/', '', $fullPathWithExtension)
+            : $fullPathWithExtension;
+    }
+
+    public function uploadDocument(UploadedFile $file, string $folder = 'kolehiyohoo/institution_documents'): ?array
+    {
+        if (! $this->isConfigured()) {
+            return null;
+        }
+
+        $timestamp = time();
+        $paramToSign = [
+            'folder' => $folder,
+            'timestamp' => $timestamp,
+        ];
+        ksort($paramToSign);
+
+        $signaturePayLoad = collect($paramToSign)
+            ->map(fn ($value, $key) => "{$key}={$value}")
+            ->implode('&').$this->apiSecret;
+
+        $signature = sha1($signaturePayLoad);
+
+        $stream = fopen($file->getRealPath(), 'r');
+        if ($stream === false) {
+            Log::error('Cloudinary uploadDocument failed: Unable to open uploaded file stream.');
+
+            return null;
+        }
+
+        try {
+            $response = Http::timeout(30)
+                ->attach('file', $stream, $file->getClientOriginalName())
+                ->post("https://api.cloudinary.com/v1_1/{$this->cloudName}/auto/upload", [
+                    'api_key' => $this->apiKey,
+                    'timestamp' => $timestamp,
+                    'folder' => $folder,
+                    'signature' => $signature,
+                ]);
+
+            if (! $response->successful()) {
+                Log::warning('Cloudinary uploadDocument failed', [
+                    'status' => $response->status(),
+                    'body' => $response->body(),
+                ]);
+
+                return null;
+            }
+
+            return [
+                'url' => $response->json('secure_url'),
+                'public_id' => $response->json('public_id'),
+                'resource_type' => $response->json('resource_type'),
+            ];
+        } catch (Throwable $e) {
+            Log::error('Cloudinary uploadDocument error: '.$e->getMessage(), [
+                'folder' => $folder,
+            ]);
+
+            return null;
+        } finally {
+            if (is_resource($stream)) {
+                fclose($stream);
+            }
+        }
     }
 }

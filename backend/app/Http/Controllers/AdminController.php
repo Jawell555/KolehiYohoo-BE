@@ -14,13 +14,14 @@ use App\Models\Student;
 use App\Models\University;
 use App\Models\User;
 use App\Services\CloudinaryService;
+use App\Services\InstitutionDocumentService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
-use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 
@@ -158,9 +159,9 @@ class AdminController extends Controller
     /**
      * Reject a pending application or appeal request.
      */
-    public function rejectInstitution(Request $request, int $id)
+    public function rejectInstitution(Request $request, int $id, InstitutionDocumentService $documentService)
     {
-        $institution = Institution::with('user')->find($id);
+        $institution = Institution::with(['user', 'appeals'])->find($id);
         if (! $institution) {
             return response()->json(['message' => 'Institution not found.'], 404);
         }
@@ -189,6 +190,8 @@ class AdminController extends Controller
 
         // Allow permanent deletion if explicitly requested
         if ($request->boolean('permanent') || $request->boolean('force')) {
+            $pathsToDelete = $documentService->collectInstitutionDocumentPaths($institution);
+
             DB::transaction(function () use ($institution) {
                 $user = $institution->user;
                 $institution->delete();
@@ -196,6 +199,8 @@ class AdminController extends Controller
                     $user->delete();
                 }
             });
+
+            $documentService->deletePaths($pathsToDelete);
 
             return response()->json([
                 'message' => "Institution '{$schoolName}' has been permanently deleted."
@@ -226,29 +231,68 @@ class AdminController extends Controller
     }
 
     /**
-     * Download or view the institution's initial proof document.
+     * Stream a local or remote (Cloudinary) institution or appeal proof document inline.
      */
-    public function viewDocument(int $id)
+    private function streamDocumentResponse(?string $documentPath, ?string $originalName, string $notFoundMessage, string $missingFileMessage, int $institutionId)
     {
-        $institution = Institution::find($id);
-        if (! $institution || ! $institution->document_path) {
-            return response()->json(['message' => 'Document not found.'], 404);
+        if (! $documentPath) {
+            return response()->json(['message' => $notFoundMessage], 404);
         }
 
-        $path = Storage::disk('local')->exists($institution->document_path)
-            ? Storage::disk('local')->path($institution->document_path)
-            : storage_path('app/public/'.$institution->document_path);
+        if (str_starts_with($documentPath, 'http://') || str_starts_with($documentPath, 'https://')) {
+            try {
+                $remote = Http::timeout(20)->get($documentPath);
+            } catch (\Throwable $e) {
+                Log::error('Failed to fetch remote institution document: '.$e->getMessage(), [
+                    'institution_id' => $institutionId,
+                ]);
+
+                return response()->json(['message' => 'Unable to load remote document.'], 502);
+            }
+
+            if (! $remote->successful()) {
+                return response()->json(['message' => 'Document file could not be retrieved from cloud storage.'], 404);
+            }
+
+            $mime = $remote->header('Content-Type') ?: 'application/octet-stream';
+            $filename = str_replace('"', '', $originalName ?: basename(parse_url($documentPath, PHP_URL_PATH) ?: 'document'));
+
+            return response($remote->body(), 200, [
+                'Content-Type' => $mime,
+                'Content-Disposition' => 'inline; filename="'.$filename.'"',
+            ]);
+        }
+
+        $path = Storage::disk('local')->exists($documentPath)
+            ? Storage::disk('local')->path($documentPath)
+            : storage_path('app/public/'.$documentPath);
 
         if (! file_exists($path)) {
-            return response()->json(['message' => 'Document file does not exist on storage.'], 404);
+            return response()->json(['message' => $missingFileMessage], 404);
         }
 
         $mime = mime_content_type($path) ?: 'application/octet-stream';
 
         return response()->file($path, [
             'Content-Type' => $mime,
-            'Content-Disposition' => 'inline; filename="'.($institution->document_original_name ?: basename($path)).'"',
+            'Content-Disposition' => 'inline; filename="'.str_replace('"', '', $originalName ?: basename($path)).'"',
         ]);
+    }
+
+    /**
+     * Download or view the institution's initial proof document.
+     */
+    public function viewDocument(int $id)
+    {
+        $institution = Institution::find($id);
+
+        return $this->streamDocumentResponse(
+            $institution?->document_path,
+            $institution?->document_original_name,
+            'Document not found.',
+            'Document file does not exist on storage.',
+            $id
+        );
     }
 
     /**
@@ -258,24 +302,14 @@ class AdminController extends Controller
     {
         $institution = Institution::with('latestAppeal')->find($id);
         $appeal = $institution?->latestAppeal;
-        if (! $appeal || ! $appeal->document_path) {
-            return response()->json(['message' => 'Appeal document not found.'], 404);
-        }
 
-        $path = Storage::disk('local')->exists($appeal->document_path)
-            ? Storage::disk('local')->path($appeal->document_path)
-            : storage_path('app/public/'.$appeal->document_path);
-
-        if (! file_exists($path)) {
-            return response()->json(['message' => 'Appeal document file does not exist on storage.'], 404);
-        }
-
-        $mime = mime_content_type($path) ?: 'application/octet-stream';
-
-        return response()->file($path, [
-            'Content-Type' => $mime,
-            'Content-Disposition' => 'inline; filename="'.($appeal->document_original_name ?: basename($path)).'"',
-        ]);
+        return $this->streamDocumentResponse(
+            $appeal?->document_path,
+            $appeal?->document_original_name,
+            'Appeal document not found.',
+            'Appeal document file does not exist on storage.',
+            $id
+        );
     }
 
     /**

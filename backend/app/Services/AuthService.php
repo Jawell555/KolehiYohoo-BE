@@ -21,7 +21,9 @@ use Illuminate\Validation\ValidationException;
 class AuthService
 {
     public function __construct(
-        protected OtpService $otpService
+        protected OtpService $otpService,
+        protected CloudinaryService $cloudinary,
+        protected InstitutionDocumentService $documentService
     ) {}
 
     /**
@@ -50,14 +52,33 @@ class AuthService
     }
 
     /**
+     * Upload a verification or appeal document to Cloudinary and return its URL.
+     */
+    private function uploadVerificationDocument(UploadedFile $file, string $folder, string $failureMessage): string
+    {
+        $uploaded = $this->cloudinary->uploadDocument($file, $folder);
+        if (! $uploaded || empty($uploaded['url'])) {
+            throw ValidationException::withMessages([
+                'document' => [$failureMessage],
+            ]);
+        }
+
+        return (string) $uploaded['url'];
+    }
+
+    /**
      * Register an institution with verification document.
      *
      * @return array{message: string, token: null, user: array<string, mixed>}
      */
     public function registerInstitution(array $validated, UploadedFile $file): array
     {
+        $documentPath = $this->uploadVerificationDocument(
+            $file,
+            'kolehiyohoo/institution_documents',
+            'Failed to upload proof document. Please try again.'
+        );
         $documentOriginalName = $file->getClientOriginalName();
-        $documentPath = $file->store('institution_documents', 'local');
 
         $password = $validated['password'] ?? Str::random(32);
         $institutionName = $validated['institution_name'] ?? $validated['school_name'] ?? 'Partner Institution';
@@ -73,40 +94,46 @@ class AuthService
             $lastName = $parts[1] ?? '';
         }
 
-        return DB::transaction(function () use ($validated, $password, $institutionName, $contactNo, $address, $firstName, $lastName, $documentPath, $documentOriginalName) {
-            $user = User::create([
-                'email' => $validated['email'],
-                'hash_password' => Hash::make($password),
-                'role_id' => 2,
-                'is_active' => true,
-            ]);
+        try {
+            return DB::transaction(function () use ($validated, $password, $institutionName, $contactNo, $address, $firstName, $lastName, $documentPath, $documentOriginalName) {
+                $user = User::create([
+                    'email' => $validated['email'],
+                    'hash_password' => Hash::make($password),
+                    'role_id' => 2,
+                    'is_active' => true,
+                ]);
 
-            $institution = Institution::create([
-                'user_id' => $user->id,
-                'institution_name' => $institutionName,
-                'contact_no' => $contactNo,
-                'address' => $address,
-                'first_name' => $firstName,
-                'last_name' => $lastName,
-                'is_approved' => false,
-                'status' => 'pending',
-                'document_path' => $documentPath,
-                'document_original_name' => $documentOriginalName,
-            ]);
+                $institution = Institution::create([
+                    'user_id' => $user->id,
+                    'institution_name' => $institutionName,
+                    'contact_no' => $contactNo,
+                    'address' => $address,
+                    'first_name' => $firstName,
+                    'last_name' => $lastName,
+                    'is_approved' => false,
+                    'status' => 'pending',
+                    'document_path' => $documentPath,
+                    'document_original_name' => $documentOriginalName,
+                ]);
 
-            return [
-                'message' => 'Institution registered successfully. Your application and proof document are under review.',
-                'token' => null,
-                'user' => [
-                    'id' => $user->id,
-                    'email' => $user->email,
-                    'role_id' => $user->role_id,
-                    'role' => 'institution',
-                    'name' => $institution->institution_name,
-                    'institution' => $institution,
-                ],
-            ];
-        });
+                return [
+                    'message' => 'Institution registered successfully. Your application and proof document are under review.',
+                    'token' => null,
+                    'user' => [
+                        'id' => $user->id,
+                        'email' => $user->email,
+                        'role_id' => $user->role_id,
+                        'role' => 'institution',
+                        'name' => $institution->institution_name,
+                        'institution' => $institution,
+                    ],
+                ];
+            });
+        } catch (\Throwable $e) {
+            $this->documentService->deletePath($documentPath);
+
+            throw $e;
+        }
     }
 
     /**
@@ -174,29 +201,53 @@ class AuthService
      */
     public function submitAppeal(Institution $institution, string $appealReason, UploadedFile $file): array
     {
+        $previousAppeals = $institution->appeals()
+            ->whereNotNull('document_path')
+            ->get(['id', 'document_path']);
+
         $originalName = $file->getClientOriginalName();
-        $path = $file->store('institution_appeals', 'local');
+        $path = $this->uploadVerificationDocument(
+            $file,
+            'kolehiyohoo/institution_appeals',
+            'Failed to upload appeal document. Please try again.'
+        );
 
-        return DB::transaction(function () use ($institution, $appealReason, $path, $originalName) {
-            $institution->update([
-                'status' => 'appealed',
-                'is_approved' => false,
-            ]);
+        try {
+            $result = DB::transaction(function () use ($institution, $appealReason, $path, $originalName) {
+                $institution->update([
+                    'status' => 'appealed',
+                    'is_approved' => false,
+                ]);
 
-            $appeal = InstitutionAppeal::create([
-                'institution_id' => $institution->institution_id,
-                'appeal_reason' => $appealReason,
-                'document_path' => $path,
-                'document_original_name' => $originalName,
-                'status' => 'pending',
-            ]);
+                $appeal = InstitutionAppeal::create([
+                    'institution_id' => $institution->institution_id,
+                    'appeal_reason' => $appealReason,
+                    'document_path' => $path,
+                    'document_original_name' => $originalName,
+                    'status' => 'pending',
+                ]);
 
-            return [
-                'message' => 'Appeal request submitted successfully. Our administration team will review your newly submitted document.',
-                'institution' => $institution->fresh(['appeals']),
-                'appeal' => $appeal,
-            ];
-        });
+                return [
+                    'message' => 'Appeal request submitted successfully. Our administration team will review your newly submitted document.',
+                    'institution' => $institution->fresh(['appeals']),
+                    'appeal' => $appeal,
+                ];
+            });
+        } catch (\Throwable $e) {
+            $this->documentService->deletePath($path);
+
+            throw $e;
+        }
+
+        foreach ($previousAppeals as $oldAppeal) {
+            if ($this->documentService->deletePath($oldAppeal->document_path)) {
+                $oldAppeal->forceFill(['document_path' => null])->save();
+            }
+        }
+
+        $result['institution'] = $institution->fresh(['appeals']);
+
+        return $result;
     }
 
     /**

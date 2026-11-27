@@ -8,8 +8,8 @@ use App\Http\Resources\CourseResource;
 use App\Http\Resources\InstitutionResource;
 use App\Http\Resources\UniversityResource;
 use App\Models\Course;
-use App\Models\InstitutionAppeal;
 use App\Models\University;
+use App\Services\AuthService;
 use App\Services\UniversityAnalyticsService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -326,7 +326,7 @@ class InstitutionPortalController extends Controller
     /**
      * Submit an appeal request with a new supporting document.
      */
-    public function submitAppeal(Request $request): JsonResponse
+    public function submitAppeal(Request $request, AuthService $authService): JsonResponse
     {
         $institution = $request->user()->institution;
         if (! $institution) {
@@ -373,30 +373,9 @@ class InstitutionPortalController extends Controller
             return response()->json(['message' => 'A valid PDF document is required.'], 422);
         }
 
-        $appealReason = $request->input('appeal_reason') ?? $request->input('reason');
-        $originalName = $file->getClientOriginalName();
-        $path = $file->store('institution_appeals', 'local');
+        $appealReason = (string) ($request->input('appeal_reason') ?? $request->input('reason'));
 
-        return DB::transaction(function () use ($institution, $appealReason, $path, $originalName) {
-            $institution->update([
-                'status' => 'appealed',
-                'is_approved' => false,
-            ]);
-
-            $appeal = InstitutionAppeal::create([
-                'institution_id' => $institution->institution_id,
-                'appeal_reason' => $appealReason,
-                'document_path' => $path,
-                'document_original_name' => $originalName,
-                'status' => 'pending',
-            ]);
-
-            return response()->json([
-                'message' => 'Appeal request submitted successfully. Our administration team will review your newly attached document.',
-                'institution' => $institution->fresh(['appeals']),
-                'appeal' => $appeal,
-            ], 200);
-        });
+        return response()->json($authService->submitAppeal($institution, $appealReason, $file), 200);
     }
 
     /**
