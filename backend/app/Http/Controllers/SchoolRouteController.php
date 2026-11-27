@@ -12,7 +12,9 @@ use Illuminate\Http\Request;
 
 class SchoolRouteController extends Controller
 {
-    private const MODES = ['jeepney', 'tricycle', 'bus', 'walk', 'other'];
+    private const MODES = ['jeepney', 'tricycle', 'bus', 'train', 'walk', 'other'];
+
+    private const MAX_LEGS = 12;
 
     public function index(int $id): JsonResponse
     {
@@ -117,7 +119,7 @@ class SchoolRouteController extends Controller
             'notes' => 'nullable|string|max:1000',
             'total_fare' => 'nullable|string|max:60',
             'total_minutes' => 'nullable|integer|min:1|max:1440',
-            'legs' => 'required|array|min:1|max:8',
+            'legs' => 'required|array|min:1|max:'.self::MAX_LEGS,
             'legs.*.mode' => 'required|string|in:'.implode(',', self::MODES),
             'legs.*.from_name' => 'required|string|max:150',
             'legs.*.from_lat' => 'required|numeric|between:-90,90',
@@ -127,6 +129,7 @@ class SchoolRouteController extends Controller
             'legs.*.to_lng' => 'required|numeric|between:-180,180',
             'legs.*.minutes' => 'nullable|integer|min:1|max:1440',
             'legs.*.fare' => 'nullable|string|max:40',
+            'legs.*.line' => 'nullable|string|max:30',
             'legs.*.instructions' => 'nullable|string|max:300',
         ]);
 
@@ -140,6 +143,7 @@ class SchoolRouteController extends Controller
             'to_lng' => (float) $leg['to_lng'],
             'minutes' => isset($leg['minutes']) ? (int) $leg['minutes'] : null,
             'fare' => $leg['fare'] ?? null,
+            'line' => $leg['line'] ?? null,
             'instructions' => $leg['instructions'] ?? null,
         ], $data['legs']);
 
