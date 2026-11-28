@@ -63,6 +63,11 @@ class Course extends Model
      */
     public function getCodeAttribute(): ?string
     {
+        $universityAcronym = $this->pivot?->acronym;
+        if (is_string($universityAcronym) && trim($universityAcronym) !== '') {
+            return trim($universityAcronym);
+        }
+
         if (preg_match('/\(([^()]+)\)\s*$/u', (string) $this->course_name, $m)) {
             return trim($m[1]);
         }

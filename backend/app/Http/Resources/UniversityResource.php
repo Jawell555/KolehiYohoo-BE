@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Http\Resources;
 
 use App\Models\Course;
+use App\Models\RequirementType;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 
@@ -33,6 +34,7 @@ class UniversityResource extends JsonResource
         $requestType = null;
         $requestTypeLabel = null;
         $proposedCourses = null;
+        $proposedRequirements = null;
 
         if ($canViewInternal) {
             $requestType = $this->edit_status === 'pending'
@@ -54,6 +56,41 @@ class UniversityResource extends JsonResource
                         ->whereIn('course_id', (array) $pendingCourseIds)
                         ->get();
                     $proposedCourses = CourseResource::collection($proposedCourseModels)->resolve();
+                }
+            }
+
+            $pendingCourseAcronyms = $this->pending_edit['course_acronyms'] ?? [];
+            if (
+                $this->edit_status === 'pending'
+                && $proposedCourses === null
+                && $pendingCourseAcronyms !== []
+                && $this->relationLoaded('courses')
+            ) {
+                $proposedCourses = CourseResource::collection($this->courses)->resolve();
+            }
+            if (is_array($proposedCourses) && $pendingCourseAcronyms !== []) {
+                foreach ($proposedCourses as &$proposedCourse) {
+                    $courseId = (int) $proposedCourse['id'];
+                    if (array_key_exists($courseId, $pendingCourseAcronyms) || array_key_exists((string) $courseId, $pendingCourseAcronyms)) {
+                        $acronym = $pendingCourseAcronyms[$courseId] ?? $pendingCourseAcronyms[(string) $courseId];
+                        $proposedCourse['code'] = is_string($acronym) && trim($acronym) !== '' ? trim($acronym) : null;
+                    }
+                }
+                unset($proposedCourse);
+            }
+
+            if ($this->edit_status === 'pending' && isset($this->pending_edit) && is_array($this->pending_edit) && array_key_exists('requirement_ids', $this->pending_edit)) {
+                $pendingReqIds = $this->pending_edit['requirement_ids'];
+                if (empty($pendingReqIds)) {
+                    $proposedRequirements = [];
+                } elseif ($this->relationLoaded('proposedRequirements')) {
+                    $proposedRequirements = RequirementTypeResource::collection($this->proposedRequirements)->resolve();
+                } else {
+                    $proposedReqModels = RequirementType::query()
+                        ->whereIn('req_type_id', (array) $pendingReqIds)
+                        ->orderBy('requirement')
+                        ->get();
+                    $proposedRequirements = RequirementTypeResource::collection($proposedReqModels)->resolve();
                 }
             }
         }
@@ -85,6 +122,9 @@ class UniversityResource extends JsonResource
             'courses' => $this->relationLoaded('courses')
                 ? CourseResource::collection($this->courses->sortBy('course_name', SORT_NATURAL | SORT_FLAG_CASE)->values())
                 : [],
+            'requirements' => $this->relationLoaded('requirementTypes')
+                ? RequirementTypeResource::collection($this->requirementTypes->sortBy('requirement', SORT_NATURAL | SORT_FLAG_CASE)->values())
+                : [],
             'is_approved' => (bool) $this->is_approved,
             'status' => $this->when($canViewInternal, $this->status ?? ($this->is_approved ? 'approved' : 'pending')),
             'rejection_reason' => $this->when($canViewInternal, $this->rejection_reason),
@@ -94,6 +134,7 @@ class UniversityResource extends JsonResource
             'request_type' => $this->when($canViewInternal, $requestType),
             'request_type_label' => $this->when($canViewInternal, $requestTypeLabel),
             'proposed_courses' => $this->when($canViewInternal, $proposedCourses),
+            'proposed_requirements' => $this->when($canViewInternal, $proposedRequirements),
             'updated_by' => $this->when($canViewInternal, $this->updated_by),
             'institution' => $this->whenLoaded('institution'),
         ];

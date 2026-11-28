@@ -7,9 +7,11 @@ namespace App\Http\Controllers;
 use App\Http\Resources\InstitutionResource;
 use App\Http\Resources\UniversityResource;
 use App\Mail\ApproveMail;
+use App\Mail\CourseProgramsAddedMail;
 use App\Mail\RejectMail;
 use App\Models\Course;
 use App\Models\Institution;
+use App\Models\RequirementType;
 use App\Models\Student;
 use App\Models\University;
 use App\Models\User;
@@ -23,9 +25,23 @@ use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
 
 class AdminController extends Controller
 {
+    private function validateCourseAcronymIds(array $acronyms, array $courseIds): void
+    {
+        $allowedIds = array_fill_keys(array_map('strval', array_map('intval', $courseIds)), true);
+        foreach (array_keys($acronyms) as $courseId) {
+            $normalizedId = (string) (int) $courseId;
+            if (! ctype_digit((string) $courseId) || ! isset($allowedIds[$normalizedId])) {
+                throw ValidationException::withMessages([
+                    "course_acronyms.{$courseId}" => 'Acronym changes can only target programs in this university.',
+                ]);
+            }
+        }
+    }
+
     /**
      * Get system statistics for the admin dashboard.
      */
@@ -281,6 +297,89 @@ class AdminController extends Controller
     /**
      * Update school / university details.
      */
+    public function createUniversity(Request $request, CloudinaryService $cloudinary): JsonResponse
+    {
+        $validated = $request->validate([
+            'name' => 'required|string|min:2|max:100',
+            'abbreviation' => 'nullable|string|max:15',
+            'cover_image_url' => 'nullable|url:http,https|max:500',
+            'cover_image_public_id' => 'nullable|string|max:255',
+            'institution_type' => 'required|string|max:50',
+            'address' => 'nullable|string|max:150',
+            'website' => 'nullable|url:http,https|max:120',
+            'graduate_programs' => 'nullable|string|max:2000',
+            'latitude' => 'nullable|numeric|between:-90,90',
+            'longitude' => 'nullable|numeric|between:-180,180',
+            'course_ids' => 'nullable|array',
+            'course_ids.*' => 'integer|exists:courses,course_id',
+            'course_acronyms' => 'nullable|array|max:500',
+            'course_acronyms.*' => 'nullable|string|max:50',
+            'requirement_ids' => 'nullable|array',
+            'requirement_ids.*' => 'integer|exists:requirement_types,req_type_id',
+        ]);
+
+        $duplicateName = University::whereRaw('LOWER(name) = ?', [strtolower(trim($validated['name']))])->exists();
+        if ($duplicateName) {
+            return response()->json(['message' => 'A university with this name already exists.'], 409);
+        }
+
+        $courseIds = $validated['course_ids'] ?? [];
+        $courseAcronyms = $validated['course_acronyms'] ?? [];
+        $this->validateCourseAcronymIds($courseAcronyms, $courseIds);
+        $requirementIds = $validated['requirement_ids'] ?? [];
+        unset($validated['course_ids'], $validated['course_acronyms'], $validated['requirement_ids'], $validated['cover_image_public_id']);
+
+        $university = University::create([
+            ...$validated,
+            'institution_id' => null,
+            'abbreviation' => $validated['abbreviation'] ?? $validated['name'],
+            'is_approved' => true,
+            'status' => 'approved',
+            'edit_status' => null,
+            'rejection_reason' => null,
+            'updated_by' => $request->user()->id,
+        ]);
+
+        if ($courseIds !== []) {
+            $university->syncCoursesWithAcronyms($courseIds, $courseAcronyms);
+        }
+
+        if (! empty($requirementIds)) {
+            $university->syncRequirements($requirementIds);
+        }
+
+        if (! empty($validated['cover_image_url'])) {
+            $publicId = $cloudinary->extractPublicId($validated['cover_image_url']);
+            if ($publicId) {
+                $cloudinary->confirmAsset($publicId);
+            }
+        }
+
+        return response()->json([
+            'message' => 'University created successfully.',
+            'data' => (new UniversityResource($university->fresh(['courses.category', 'requirementTypes'])))->resolve(),
+        ], 201);
+    }
+
+    public function deleteUniversity(int $id): JsonResponse
+    {
+        $university = University::find($id);
+        if (! $university) {
+            return response()->json(['message' => 'University not found.'], 404);
+        }
+
+        $university->courses()->detach();
+        $university->delete();
+
+        return response()->json([
+            'message' => 'University deleted successfully.',
+            'university_id' => $id,
+        ]);
+    }
+
+    /**
+     * Update school / university details.
+     */
     public function updateUniversity(Request $request, int $id, CloudinaryService $cloudinary): JsonResponse
     {
         $university = University::find($id);
@@ -299,6 +398,12 @@ class AdminController extends Controller
             'graduate_programs' => 'nullable|string|max:2000',
             'latitude' => 'nullable|numeric|between:-90,90',
             'longitude' => 'nullable|numeric|between:-180,180',
+            'course_ids' => 'nullable|array',
+            'course_ids.*' => 'integer|exists:courses,course_id',
+            'course_acronyms' => 'nullable|array|max:500',
+            'course_acronyms.*' => 'nullable|string|max:50',
+            'requirement_ids' => 'nullable|array',
+            'requirement_ids.*' => 'integer|exists:requirement_types,req_type_id',
         ]);
 
         $oldCoverImageUrl = $university->cover_image_url;
@@ -311,7 +416,38 @@ class AdminController extends Controller
             unset($validated['cover_image_url']);
         }
 
+        $courseIds = array_key_exists('course_ids', $validated) ? $validated['course_ids'] : null;
+        $courseAcronyms = $validated['course_acronyms'] ?? [];
+        $targetCourseIds = $courseIds ?? $university->courses()->pluck('courses.course_id')->map(fn ($id) => (int) $id)->all();
+        $this->validateCourseAcronymIds($courseAcronyms, $targetCourseIds);
+        $requirementIds = array_key_exists('requirement_ids', $validated) ? $validated['requirement_ids'] : null;
+        $addedCourseNames = [];
+
+        if (is_array($courseIds)) {
+            $currentCourseIds = $university->courses()->pluck('courses.course_id')->map(fn ($courseId) => (int) $courseId);
+            $addedCourseIds = collect($courseIds)
+                ->map(fn ($courseId) => (int) $courseId)
+                ->unique()
+                ->diff($currentCourseIds)
+                ->values();
+            $addedCourseNames = Course::query()
+                ->whereIn('course_id', $addedCourseIds)
+                ->orderBy('course_name')
+                ->pluck('course_name')
+                ->all();
+        }
+
+        unset($validated['course_ids'], $validated['course_acronyms'], $validated['requirement_ids']);
+
         $university->update($validated);
+
+        if (is_array($courseIds) || array_key_exists('course_acronyms', $request->all())) {
+            $university->syncCoursesWithAcronyms($targetCourseIds, $courseAcronyms);
+        }
+
+        if (is_array($requirementIds)) {
+            $university->syncRequirements($requirementIds);
+        }
 
         // Only modify or delete Cloudinary assets if cover_image_url was explicitly sent (MEDIA-01)
         if ($coverFieldPresent) {
@@ -329,9 +465,33 @@ class AdminController extends Controller
             }
         }
 
+        $institutionNotified = null;
+        if ($addedCourseNames !== []) {
+            $institution = $university->loadMissing('institution.user')->institution;
+            $email = $institution?->user?->email;
+            if ($email) {
+                $institutionNotified = false;
+                try {
+                    $recipientName = trim(($institution->first_name ?? '').' '.($institution->last_name ?? ''));
+                    Mail::to($email)->send(new CourseProgramsAddedMail(
+                        $recipientName ?: $institution->institution_name,
+                        $university->name,
+                        $addedCourseNames,
+                    ));
+                    $institutionNotified = true;
+                } catch (\Throwable $exception) {
+                    Log::warning('University courses were updated, but the institution notification failed.', [
+                        'university_id' => $university->university_id,
+                        'exception' => $exception,
+                    ]);
+                }
+            }
+        }
+
         return response()->json([
             'message' => 'University details updated successfully.',
-            'data' => (new UniversityResource($university->fresh('courses.category')))->resolve(),
+            'data' => (new UniversityResource($university->fresh(['courses.category', 'requirementTypes'])))->resolve(),
+            'institution_notified' => $institutionNotified,
         ]);
     }
 
@@ -340,7 +500,7 @@ class AdminController extends Controller
      */
     public function pendingUniversities(): JsonResponse
     {
-        $pending = University::with(['institution.user:id,email', 'courses.category'])
+        $pending = University::with(['institution.user:id,email', 'courses.category', 'requirementTypes'])
             ->where(function ($query) {
                 $query->where(function ($q) {
                     $q->where('is_approved', false)
@@ -374,6 +534,26 @@ class AdminController extends Controller
             }
         }
 
+        $allRequirementIds = $pending->pluck('pending_edit.requirement_ids')
+            ->flatten()
+            ->filter()
+            ->unique()
+            ->values();
+
+        if ($allRequirementIds->isNotEmpty()) {
+            $requirementsById = RequirementType::query()
+                ->whereIn('req_type_id', $allRequirementIds)
+                ->get()
+                ->keyBy('req_type_id');
+
+            foreach ($pending as $university) {
+                $reqIds = $university->pending_edit['requirement_ids'] ?? [];
+                if (! empty($reqIds)) {
+                    $university->setRelation('proposedRequirements', $requirementsById->only($reqIds)->values());
+                }
+            }
+        }
+
         return response()->json(['data' => UniversityResource::collection($pending)]);
     }
 
@@ -394,8 +574,19 @@ class AdminController extends Controller
 
             DB::transaction(function () use ($university, $changes) {
                 if (isset($changes['course_ids']) && is_array($changes['course_ids'])) {
-                    $university->courses()->sync($changes['course_ids']);
+                    $university->syncCoursesWithAcronyms(
+                        $changes['course_ids'],
+                        $changes['course_acronyms'] ?? [],
+                    );
                     unset($changes['course_ids']);
+                } elseif (isset($changes['course_acronyms']) && is_array($changes['course_acronyms'])) {
+                    $courseIds = $university->courses()->pluck('courses.course_id')->map(fn ($id) => (int) $id)->all();
+                    $university->syncCoursesWithAcronyms($courseIds, $changes['course_acronyms']);
+                }
+                unset($changes['course_acronyms']);
+                if (isset($changes['requirement_ids']) && is_array($changes['requirement_ids'])) {
+                    $university->syncRequirements($changes['requirement_ids']);
+                    unset($changes['requirement_ids']);
                 }
                 unset($changes['submitted_at']);
 

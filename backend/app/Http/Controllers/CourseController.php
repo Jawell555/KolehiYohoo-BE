@@ -8,9 +8,11 @@ use App\Http\Resources\CourseCategoryResource;
 use App\Http\Resources\CourseResource;
 use App\Models\Course;
 use App\Models\CourseCategory;
+use App\Services\CourseCatalogService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 
 class CourseController extends Controller
 {
@@ -47,7 +49,7 @@ class CourseController extends Controller
     public function adminIndex(Request $request): JsonResponse
     {
         $courses = Course::query()
-            ->with('category')
+            ->with(['category', 'universities:university_id,name'])
             ->withCount('universities')
             ->orderBy('course_name')
             ->get();
@@ -69,6 +71,53 @@ class CourseController extends Controller
         });
 
         return response()->json(['data' => $data]);
+    }
+
+    /**
+     * Admin bulk-imports courses and creates missing discipline categories.
+     */
+    public function bulkStore(Request $request, CourseCatalogService $courseCatalog): JsonResponse
+    {
+        $validated = $request->validate([
+            'courses' => 'required|array|min:1|max:1000',
+            'courses.*.course_name' => 'required|string|min:2|max:200',
+            'courses.*.category_name' => 'required|string|min:2|max:100',
+            'courses.*.completion_year' => 'nullable|integer|between:1,10',
+        ]);
+
+        $created = 0;
+        $skipped = 0;
+
+        DB::transaction(function () use ($validated, &$created, &$skipped, $courseCatalog) {
+            $catalog = $courseCatalog->coursesByNormalizedName();
+
+            foreach ($validated['courses'] as $item) {
+                [$course, $wasCreated] = $courseCatalog->findOrCreateCourse(
+                    $item['course_name'],
+                    $item['category_name'],
+                    $catalog,
+                );
+                if (! $wasCreated) {
+                    $skipped++;
+                    continue;
+                }
+
+                if (isset($item['completion_year'])) {
+                    $course->update(['completion_year' => $item['completion_year']]);
+                }
+                $created++;
+            }
+        });
+
+        Cache::forget('catalog_courses_all');
+        Cache::forget('catalog_courses_active');
+        Cache::forget('catalog_course_categories');
+
+        return response()->json([
+            'message' => "Imported {$created} course(s); skipped {$skipped} duplicate(s).",
+            'created' => $created,
+            'skipped' => $skipped,
+        ]);
     }
 
     /**
