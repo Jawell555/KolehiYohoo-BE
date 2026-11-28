@@ -13,13 +13,28 @@ use App\Models\InstitutionAppeal;
 use App\Models\RequirementType;
 use App\Models\University;
 use App\Services\UniversityAnalyticsService;
+use App\Services\CourseProgramRequestService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Validation\ValidationException;
 
 class InstitutionPortalController extends Controller
 {
+    private function validateCourseAcronymIds(array $acronyms, array $courseIds): void
+    {
+        $allowedIds = array_fill_keys(array_map('strval', array_map('intval', $courseIds)), true);
+        foreach (array_keys($acronyms) as $courseId) {
+            $normalizedId = (string) (int) $courseId;
+            if (! ctype_digit((string) $courseId) || ! isset($allowedIds[$normalizedId])) {
+                throw ValidationException::withMessages([
+                    "course_acronyms.{$courseId}" => 'Acronym changes can only target programs in this university.',
+                ]);
+            }
+        }
+    }
+
     /**
      * Get university profile that belongs to the authenticated institution.
      */
@@ -107,11 +122,13 @@ class InstitutionPortalController extends Controller
             'longitude' => 'nullable|numeric|between:-180,180',
             'course_ids' => 'nullable|array',
             'course_ids.*' => 'integer|exists:courses,course_id',
+            'course_acronyms' => 'nullable|array|max:500',
+            'course_acronyms.*' => 'nullable|string|max:50',
             'requirement_ids' => 'nullable|array',
             'requirement_ids.*' => 'integer|exists:requirement_types,req_type_id',
         ]);
 
-        $updateData = collect($validated)->except(['university_id', 'course_ids', 'requirement_ids'])->toArray();
+        $updateData = collect($validated)->except(['university_id', 'course_ids', 'course_acronyms', 'requirement_ids'])->toArray();
 
         // If the university is already approved and live:
         if ($university->is_approved) {
@@ -122,7 +139,9 @@ class InstitutionPortalController extends Controller
 
             // Check if any approval-required fields have changed
             $approvalFields = ['name', 'website', 'address', 'abbreviation', 'cover_image_url', 'graduate_programs', 'latitude', 'longitude'];
-            $pendingChanges = [];
+            $pendingChanges = collect($university->pending_edit ?? [])
+                ->except('submitted_at')
+                ->all();
 
             foreach ($approvalFields as $field) {
                 if (array_key_exists($field, $validated)) {
@@ -130,6 +149,8 @@ class InstitutionPortalController extends Controller
                     $newVal = (string) ($validated[$field] ?? '');
                     if ($currentVal !== $newVal) {
                         $pendingChanges[$field] = $validated[$field];
+                    } else {
+                        unset($pendingChanges[$field]);
                     }
                 }
             }
@@ -139,6 +160,35 @@ class InstitutionPortalController extends Controller
                 $newCourseIds = collect($validated['course_ids'])->map(fn ($id) => (int) $id)->sort()->values()->all();
                 if ($currentCourseIds !== $newCourseIds) {
                     $pendingChanges['course_ids'] = $validated['course_ids'];
+                } else {
+                    unset($pendingChanges['course_ids']);
+                }
+            }
+
+            if (array_key_exists('course_acronyms', $validated)) {
+                $liveCourseIds = $university->courses()->pluck('courses.course_id')->map(fn ($id) => (int) $id)->all();
+                $targetCourseIds = $validated['course_ids'] ?? ($pendingChanges['course_ids'] ?? $liveCourseIds);
+                $courseAcronyms = $validated['course_acronyms'] ?? [];
+                $this->validateCourseAcronymIds($courseAcronyms, $targetCourseIds);
+
+                $liveAcronyms = $university->courses()->get()->mapWithKeys(fn (Course $course) => [
+                    (int) $course->course_id => $course->pivot?->acronym,
+                ])->all();
+                $pendingAcronyms = $pendingChanges['course_acronyms'] ?? [];
+                foreach ($courseAcronyms as $courseId => $acronym) {
+                    $courseId = (int) $courseId;
+                    $acronym = is_string($acronym) && trim($acronym) !== '' ? trim($acronym) : null;
+                    if (($liveAcronyms[$courseId] ?? null) === $acronym) {
+                        unset($pendingAcronyms[$courseId]);
+                    } else {
+                        $pendingAcronyms[$courseId] = $acronym;
+                    }
+                }
+
+                if ($pendingAcronyms === []) {
+                    unset($pendingChanges['course_acronyms']);
+                } else {
+                    $pendingChanges['course_acronyms'] = $pendingAcronyms;
                 }
             }
 
@@ -157,6 +207,13 @@ class InstitutionPortalController extends Controller
 
             // If no approval-required fields changed, return immediately without queueing pending_edit
             if (empty($pendingChanges)) {
+                if ($university->edit_status === 'pending') {
+                    $university->update([
+                        'pending_edit' => null,
+                        'edit_status' => null,
+                        'edit_rejection_reason' => null,
+                    ]);
+                }
                 return response()->json([
                     'message' => 'School profile updated successfully.',
                     'university' => (new UniversityResource($university->fresh(['courses.category', 'requirementTypes'])))->resolve(),
@@ -186,8 +243,11 @@ class InstitutionPortalController extends Controller
             'updated_by' => $request->user()->id,
         ]));
 
-        if (array_key_exists('course_ids', $validated) && is_array($validated['course_ids'])) {
-            $university->courses()->sync($validated['course_ids']);
+        if (array_key_exists('course_ids', $validated) || array_key_exists('course_acronyms', $validated)) {
+            $courseIds = $validated['course_ids'] ?? $university->courses()->pluck('courses.course_id')->map(fn ($id) => (int) $id)->all();
+            $courseAcronyms = $validated['course_acronyms'] ?? [];
+            $this->validateCourseAcronymIds($courseAcronyms, $courseIds);
+            $university->syncCoursesWithAcronyms($courseIds, $courseAcronyms);
         }
 
         if (array_key_exists('requirement_ids', $validated) && is_array($validated['requirement_ids'])) {
@@ -547,7 +607,7 @@ class InstitutionPortalController extends Controller
     /**
      * Submit a request to Add a University for the institution user.
      */
-    public function requestAddUniversity(Request $request): JsonResponse
+    public function requestAddUniversity(Request $request, CourseProgramRequestService $courseProgramRequests): JsonResponse
     {
         $institution = $request->user()->institution;
         if (! $institution || ! $institution->is_approved) {
@@ -577,6 +637,11 @@ class InstitutionPortalController extends Controller
             'longitude' => 'nullable|numeric|between:-180,180',
             'course_ids' => 'nullable|array',
             'course_ids.*' => 'integer|exists:courses,course_id',
+            'course_acronyms' => 'nullable|array|max:500',
+            'course_acronyms.*' => 'nullable|string|max:50',
+            'program_requests' => 'nullable|array|max:500',
+            'program_requests.*.course_name' => 'required|string|min:2|max:200',
+            'program_requests.*.category_name' => 'nullable|string|max:100',
             'requirement_ids' => 'nullable|array',
             'requirement_ids.*' => 'integer|exists:requirement_types,req_type_id',
         ]);
@@ -594,7 +659,7 @@ class InstitutionPortalController extends Controller
             ], 409);
         }
 
-        return DB::transaction(function () use ($institution, $validated, $request) {
+        return DB::transaction(function () use ($institution, $validated, $request, $courseProgramRequests) {
             $university = University::create([
                 'institution_id' => $institution->institution_id,
                 'name' => $validated['name'],
@@ -612,8 +677,22 @@ class InstitutionPortalController extends Controller
                 'updated_by' => $request->user()->id,
             ]);
 
-            if (! empty($validated['course_ids'])) {
-                $university->courses()->sync($validated['course_ids']);
+            $programRequestResult = $courseProgramRequests->queueMissingPrograms(
+                $university,
+                $request->user(),
+                $validated['program_requests'] ?? [],
+            );
+            $courseIds = collect($validated['course_ids'] ?? [])
+                ->merge($programRequestResult['matched_course_ids'])
+                ->map(fn ($id) => (int) $id)
+                ->unique()
+                ->values()
+                ->all();
+            $courseAcronyms = $validated['course_acronyms'] ?? [];
+            $this->validateCourseAcronymIds($courseAcronyms, $courseIds);
+
+            if ($courseIds !== []) {
+                $university->syncCoursesWithAcronyms($courseIds, $courseAcronyms);
             }
 
             if (! empty($validated['requirement_ids'])) {
@@ -623,6 +702,7 @@ class InstitutionPortalController extends Controller
             return response()->json([
                 'message' => 'University request submitted successfully. Our administration team will review it.',
                 'university' => (new UniversityResource($university->fresh(['courses.category', 'requirementTypes'])))->resolve(),
+                'course_requests_created' => $programRequestResult['requests_created'],
             ], 201);
         });
     }

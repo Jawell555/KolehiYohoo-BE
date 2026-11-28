@@ -3,6 +3,7 @@
 use App\Http\Controllers\AdminController;
 use App\Http\Controllers\AuthController;
 use App\Http\Controllers\CourseController;
+use App\Http\Controllers\CourseProgramRequestController;
 use App\Http\Controllers\InstitutionPortalController;
 use App\Http\Controllers\RequirementTypeController;
 use App\Http\Controllers\ReviewController;
@@ -87,6 +88,9 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () {
         Route::patch('/universities/{id}/approve', [AdminController::class, 'approvePendingUniversity'])->whereNumber('id');
         Route::match(['patch', 'delete'], '/universities/{id}/reject', [AdminController::class, 'rejectPendingUniversity'])->whereNumber('id');
         Route::get('/courses', [CourseController::class, 'adminIndex']);
+        Route::get('/course-program-requests', [CourseProgramRequestController::class, 'index']);
+        Route::patch('/course-program-requests/{id}/approve', [CourseProgramRequestController::class, 'approve'])->whereNumber('id');
+        Route::patch('/course-program-requests/{id}/reject', [CourseProgramRequestController::class, 'reject'])->whereNumber('id');
         Route::get('/course-categories', [CourseController::class, 'categories']);
         Route::post('/courses/bulk', [CourseController::class, 'bulkStore']);
         Route::post('/courses', [CourseController::class, 'store']);
@@ -108,6 +112,7 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () {
         Route::delete('/my-schools/{id}', [InstitutionPortalController::class, 'deleteUniversity'])
             ->whereNumber('id');
         Route::put('/my-school', [InstitutionPortalController::class, 'updateSchool']);
+        Route::post('/my-school/courses/bulk', [CourseProgramRequestController::class, 'storeForInstitution']);
         Route::post('/my-school/courses', [InstitutionPortalController::class, 'addCourse']);
         Route::delete('/my-school/courses/{courseId}', [InstitutionPortalController::class, 'removeCourse'])->whereNumber('courseId');
         Route::post('/my-school/requirements', [InstitutionPortalController::class, 'addRequirement']);

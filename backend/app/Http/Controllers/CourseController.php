@@ -8,6 +8,7 @@ use App\Http\Resources\CourseCategoryResource;
 use App\Http\Resources\CourseResource;
 use App\Models\Course;
 use App\Models\CourseCategory;
+use App\Services\CourseCatalogService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
@@ -48,7 +49,7 @@ class CourseController extends Controller
     public function adminIndex(Request $request): JsonResponse
     {
         $courses = Course::query()
-            ->with('category')
+            ->with(['category', 'universities:university_id,name'])
             ->withCount('universities')
             ->orderBy('course_name')
             ->get();
@@ -75,7 +76,7 @@ class CourseController extends Controller
     /**
      * Admin bulk-imports courses and creates missing discipline categories.
      */
-    public function bulkStore(Request $request): JsonResponse
+    public function bulkStore(Request $request, CourseCatalogService $courseCatalog): JsonResponse
     {
         $validated = $request->validate([
             'courses' => 'required|array|min:1|max:1000',
@@ -87,26 +88,23 @@ class CourseController extends Controller
         $created = 0;
         $skipped = 0;
 
-        DB::transaction(function () use ($validated, &$created, &$skipped) {
+        DB::transaction(function () use ($validated, &$created, &$skipped, $courseCatalog) {
+            $catalog = $courseCatalog->coursesByNormalizedName();
+
             foreach ($validated['courses'] as $item) {
-                $courseName = trim(preg_replace('/\s+/u', ' ', $item['course_name']));
-                $categoryName = trim(preg_replace('/\s+/u', ' ', $item['category_name']));
-
-                $category = CourseCategory::whereRaw('LOWER(category_name) = ?', [mb_strtolower($categoryName)])->first();
-                if (! $category) {
-                    $category = CourseCategory::create(['category_name' => $categoryName]);
-                }
-
-                if (Course::whereRaw('LOWER(course_name) = ?', [mb_strtolower($courseName)])->exists()) {
+                [$course, $wasCreated] = $courseCatalog->findOrCreateCourse(
+                    $item['course_name'],
+                    $item['category_name'],
+                    $catalog,
+                );
+                if (! $wasCreated) {
                     $skipped++;
                     continue;
                 }
 
-                Course::create([
-                    'course_name' => $courseName,
-                    'category_id' => $category->category_id,
-                    'completion_year' => $item['completion_year'] ?? 4,
-                ]);
+                if (isset($item['completion_year'])) {
+                    $course->update(['completion_year' => $item['completion_year']]);
+                }
                 $created++;
             }
         });

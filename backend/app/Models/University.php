@@ -71,7 +71,36 @@ class University extends Model
 
     public function courses()
     {
-        return $this->belongsToMany(Course::class, 'course_offerings', 'university_id', 'course_id');
+        return $this->belongsToMany(Course::class, 'course_offerings', 'university_id', 'course_id')
+            ->withPivot('acronym');
+    }
+
+    /**
+     * Sync offered courses while preserving their existing university-specific acronyms.
+     *
+     * @param  array<int, int|string>  $courseIds
+     * @param  array<int|string, string|null>  $acronyms
+     */
+    public function syncCoursesWithAcronyms(array $courseIds, array $acronyms = []): void
+    {
+        $existingAcronyms = $this->courses()
+            ->get()
+            ->mapWithKeys(fn (Course $course) => [
+                (int) $course->course_id => $course->pivot?->acronym,
+            ]);
+
+        $syncData = [];
+        foreach (array_unique(array_map('intval', $courseIds)) as $courseId) {
+            $acronym = array_key_exists($courseId, $acronyms)
+                ? $acronyms[$courseId]
+                : $existingAcronyms->get($courseId);
+
+            $syncData[$courseId] = [
+                'acronym' => is_string($acronym) && trim($acronym) !== '' ? trim($acronym) : null,
+            ];
+        }
+
+        $this->courses()->sync($syncData);
     }
 
     public function requirements()

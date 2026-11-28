@@ -59,6 +59,26 @@ class UniversityResource extends JsonResource
                 }
             }
 
+            $pendingCourseAcronyms = $this->pending_edit['course_acronyms'] ?? [];
+            if (
+                $this->edit_status === 'pending'
+                && $proposedCourses === null
+                && $pendingCourseAcronyms !== []
+                && $this->relationLoaded('courses')
+            ) {
+                $proposedCourses = CourseResource::collection($this->courses)->resolve();
+            }
+            if (is_array($proposedCourses) && $pendingCourseAcronyms !== []) {
+                foreach ($proposedCourses as &$proposedCourse) {
+                    $courseId = (int) $proposedCourse['id'];
+                    if (array_key_exists($courseId, $pendingCourseAcronyms) || array_key_exists((string) $courseId, $pendingCourseAcronyms)) {
+                        $acronym = $pendingCourseAcronyms[$courseId] ?? $pendingCourseAcronyms[(string) $courseId];
+                        $proposedCourse['code'] = is_string($acronym) && trim($acronym) !== '' ? trim($acronym) : null;
+                    }
+                }
+                unset($proposedCourse);
+            }
+
             if ($this->edit_status === 'pending' && isset($this->pending_edit) && is_array($this->pending_edit) && array_key_exists('requirement_ids', $this->pending_edit)) {
                 $pendingReqIds = $this->pending_edit['requirement_ids'];
                 if (empty($pendingReqIds)) {
