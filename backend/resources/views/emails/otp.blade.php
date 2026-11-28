@@ -56,6 +56,10 @@
 
         <div class="otp-code">{{ $otp }}</div>
 
+        <p>Answering this feedback form after use will help our team create a more suitable website for your needs.</p>
+        <a href="{{ config('mail.feedback.url') }}">Answer Feedback Form</a>
+        <p>If you have any inquiries, please contact our team at <a
+                href="mailto:{{ config('mail.support.address') }}">{{ config('mail.support.address') }}</a></p>
         <p class="footer">If you didn't create a KolehiYohoo account, you can safely ignore this email.</p>
     </div>
 </body>

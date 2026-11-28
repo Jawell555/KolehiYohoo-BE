@@ -115,4 +115,12 @@ return [
         'name' => env('MAIL_FROM_NAME', env('APP_NAME', 'Laravel')),
     ],
 
+    'support' => [
+        'address' => env('MAIL_SUPPORT_ADDRESS', 'kolehiyohoo@googlegroups.com'),
+    ],
+
+    'feedback' => [
+        'url' => env('MAIL_FEEDBACK_URL', 'https://forms.gle/mNZ8W5m3LdxGekhX6'),
+    ],
+
 ];
