@@ -21,7 +21,8 @@ use Illuminate\Validation\ValidationException;
 class AuthService
 {
     public function __construct(
-        protected OtpService $otpService
+        protected OtpService $otpService,
+        protected CloudinaryService $cloudinary
     ) {}
 
     /**
@@ -57,7 +58,11 @@ class AuthService
     public function registerInstitution(array $validated, UploadedFile $file): array
     {
         $documentOriginalName = $file->getClientOriginalName();
-        $documentPath = $file->store('institution_documents', 'local');
+        $documentPath = $this->cloudinary->storePrivateDocument(
+            $file,
+            'institution_documents',
+            'kolehiyohoo/institution_documents'
+        );
 
         $password = $validated['password'] ?? Str::random(32);
         $institutionName = $validated['institution_name'] ?? $validated['school_name'] ?? 'Partner Institution';
@@ -175,7 +180,11 @@ class AuthService
     public function submitAppeal(Institution $institution, string $appealReason, UploadedFile $file): array
     {
         $originalName = $file->getClientOriginalName();
-        $path = $file->store('institution_appeals', 'local');
+        $path = $this->cloudinary->storePrivateDocument(
+            $file,
+            'institution_appeals',
+            'kolehiyohoo/institution_appeals'
+        );
 
         return DB::transaction(function () use ($institution, $appealReason, $path, $originalName) {
             $institution->update([

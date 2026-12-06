@@ -12,8 +12,9 @@ use App\Models\Course;
 use App\Models\InstitutionAppeal;
 use App\Models\RequirementType;
 use App\Models\University;
-use App\Services\UniversityAnalyticsService;
+use App\Services\CloudinaryService;
 use App\Services\CourseProgramRequestService;
+use App\Services\UniversityAnalyticsService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -531,7 +532,7 @@ class InstitutionPortalController extends Controller
     /**
      * Submit an appeal request with a new supporting document.
      */
-    public function submitAppeal(Request $request): JsonResponse
+    public function submitAppeal(Request $request, CloudinaryService $cloudinary): JsonResponse
     {
         $institution = $request->user()->institution;
         if (! $institution) {
@@ -580,7 +581,11 @@ class InstitutionPortalController extends Controller
 
         $appealReason = $request->input('appeal_reason') ?? $request->input('reason');
         $originalName = $file->getClientOriginalName();
-        $path = $file->store('institution_appeals', 'local');
+        $path = $cloudinary->storePrivateDocument(
+            $file,
+            'institution_appeals',
+            'kolehiyohoo/institution_appeals'
+        );
 
         return DB::transaction(function () use ($institution, $appealReason, $path, $originalName) {
             $institution->update([

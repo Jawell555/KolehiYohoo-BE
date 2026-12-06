@@ -244,53 +244,78 @@ class AdminController extends Controller
     /**
      * Download or view the institution's initial proof document.
      */
-    public function viewDocument(int $id)
+    public function viewDocument(int $id, CloudinaryService $cloudinary)
     {
         $institution = Institution::find($id);
-        if (! $institution || ! $institution->document_path) {
-            return response()->json(['message' => 'Document not found.'], 404);
-        }
 
-        $path = Storage::disk('local')->exists($institution->document_path)
-            ? Storage::disk('local')->path($institution->document_path)
-            : storage_path('app/public/'.$institution->document_path);
-
-        if (! file_exists($path)) {
-            return response()->json(['message' => 'Document file does not exist on storage.'], 404);
-        }
-
-        $mime = mime_content_type($path) ?: 'application/octet-stream';
-
-        return response()->file($path, [
-            'Content-Type' => $mime,
-            'Content-Disposition' => 'inline; filename="'.($institution->document_original_name ?: basename($path)).'"',
-        ]);
+        return $this->streamPrivateDocument(
+            $institution?->document_path,
+            $institution?->document_original_name,
+            'Document not found.',
+            'Document file does not exist on storage.',
+            $cloudinary
+        );
     }
 
     /**
      * Download or view the institution's latest appeal document.
      */
-    public function viewAppealDocument(int $id)
+    public function viewAppealDocument(int $id, CloudinaryService $cloudinary)
     {
         $institution = Institution::with('latestAppeal')->find($id);
         $appeal = $institution?->latestAppeal;
-        if (! $appeal || ! $appeal->document_path) {
-            return response()->json(['message' => 'Appeal document not found.'], 404);
+
+        return $this->streamPrivateDocument(
+            $appeal?->document_path,
+            $appeal?->document_original_name,
+            'Appeal document not found.',
+            'Appeal document file does not exist on storage.',
+            $cloudinary
+        );
+    }
+
+    private function streamPrivateDocument(
+        ?string $documentPath,
+        ?string $originalName,
+        string $notFoundMessage,
+        string $missingFileMessage,
+        CloudinaryService $cloudinary
+    ) {
+        if (! $documentPath) {
+            return response()->json(['message' => $notFoundMessage], 404);
         }
 
-        $path = Storage::disk('local')->exists($appeal->document_path)
-            ? Storage::disk('local')->path($appeal->document_path)
-            : storage_path('app/public/'.$appeal->document_path);
+        if (str_starts_with($documentPath, 'cloudinary:')) {
+            $downloaded = $cloudinary->downloadPrivateDocument($documentPath);
+            if (! $downloaded) {
+                return response()->json(['message' => $missingFileMessage], 404);
+            }
+
+            $fallbackName = basename(str_replace(':', '/', $documentPath));
+            $filename = str_replace(['"', "\r", "\n"], '', $originalName ?: $fallbackName);
+
+            return response($downloaded['body'], 200, [
+                'Content-Type' => $downloaded['content_type'],
+                'Content-Disposition' => 'inline; filename="'.$filename.'"',
+                'Cache-Control' => 'private, no-store',
+            ]);
+        }
+
+        $path = Storage::disk('local')->exists($documentPath)
+            ? Storage::disk('local')->path($documentPath)
+            : storage_path('app/public/'.$documentPath);
 
         if (! file_exists($path)) {
-            return response()->json(['message' => 'Appeal document file does not exist on storage.'], 404);
+            return response()->json(['message' => $missingFileMessage], 404);
         }
 
         $mime = mime_content_type($path) ?: 'application/octet-stream';
+        $filename = str_replace(['"', "\r", "\n"], '', $originalName ?: basename($path));
 
         return response()->file($path, [
             'Content-Type' => $mime,
-            'Content-Disposition' => 'inline; filename="'.($appeal->document_original_name ?: basename($path)).'"',
+            'Content-Disposition' => 'inline; filename="'.$filename.'"',
+            'Cache-Control' => 'private, no-store',
         ]);
     }
 
