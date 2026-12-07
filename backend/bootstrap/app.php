@@ -2,9 +2,11 @@
 
 use App\Http\Middleware\EnsureAccountIsActive;
 use App\Http\Middleware\EnsureRole;
+use Illuminate\Auth\AuthenticationException;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
+use Illuminate\Http\Request;
 
 return Application::configure(basePath: dirname(__DIR__))
     ->withRouting(
@@ -21,5 +23,14 @@ return Application::configure(basePath: dirname(__DIR__))
         ]);
     })
     ->withExceptions(function (Exceptions $exceptions): void {
-        //
+        $exceptions->render(function (AuthenticationException $e, Request $request) {
+            if ($request->attributes->get('token_expired_inactivity')) {
+                return response()->json([
+                    'message' => 'Your session has expired due to 30 minutes of inactivity. Please sign in again.',
+                    'code' => 'SESSION_INACTIVE_TIMEOUT',
+                ], 401);
+            }
+
+            return null;
+        });
     })->create();

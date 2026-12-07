@@ -12,13 +12,18 @@ use Illuminate\Http\Request;
 
 class SchoolRouteController extends Controller
 {
-    private const MODES = ['jeepney', 'tricycle', 'bus', 'walk', 'other'];
+    private const MODES = ['jeepney', 'tricycle', 'bus', 'train', 'walk', 'other'];
 
-    public function index(int $id): JsonResponse
+    public function index(Request $request, int $id): JsonResponse
     {
-        $university = University::where('is_approved', true)->find($id);
+        $university = University::find($id);
 
         if (! $university) {
+            return response()->json(['message' => 'University not found'], 404);
+        }
+
+        $user = auth('sanctum')->user() ?? $request->user();
+        if (! $university->is_approved && ! $this->canManage($user, $university)) {
             return response()->json(['message' => 'University not found'], 404);
         }
 
