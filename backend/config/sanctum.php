@@ -54,6 +54,19 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Inactivity Timeout Minutes
+    |--------------------------------------------------------------------------
+    |
+    | This value controls the maximum number of continuous minutes of
+    | inactivity allowed before an access token is automatically revoked
+    | server-side based on its last_used_at (or created_at) timestamp.
+    |
+    */
+
+    'inactivity_timeout' => (int) env('SANCTUM_INACTIVITY_TIMEOUT', 30),
+
+    /*
+    |--------------------------------------------------------------------------
     | Token Prefix
     |--------------------------------------------------------------------------
     |

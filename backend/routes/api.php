@@ -21,8 +21,8 @@ Route::middleware('throttle:10,1')->group(function () {
     Route::post('/student/login', [AuthController::class, 'loginStudent']);
     Route::post('/institution/login', [AuthController::class, 'loginInstitution']);
     Route::post('/admin/login', [AuthController::class, 'loginAdmin']);
-    Route::post('/forgot-password', [AuthController::class, 'forgotPassword'])->middleware('throttle:3,1');
-    Route::post('/reset-password', [AuthController::class, 'resetPassword'])->middleware('throttle:5,1');
+    Route::post('/forgot-password', [AuthController::class, 'forgotPassword'])->middleware('throttle:3,1,forgot_password');
+    Route::post('/reset-password', [AuthController::class, 'resetPassword'])->middleware('throttle:5,1,reset_password');
 });
 
 // Public School Directory Routes
