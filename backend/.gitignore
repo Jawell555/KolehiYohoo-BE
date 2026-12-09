@@ -1,6 +1,7 @@
 *.log
 .DS_Store
 .env
+.env.staging
 .env.local
 .env.backup
 .env.production
