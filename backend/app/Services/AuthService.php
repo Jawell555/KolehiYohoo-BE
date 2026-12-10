@@ -315,8 +315,8 @@ class AuthService
             ]
         );
 
-        $frontendUrl = env('FRONTEND_URL', 'http://localhost:5173');
-        $resetUrl = rtrim($frontendUrl, '/').'/#reset-password?token='.$token.'&email='.urlencode($email);
+        $frontendUrl = (string) config('app.frontend_url', 'http://localhost:5173');
+        $resetUrl = rtrim($frontendUrl, '/') . '/#reset-password?token=' . $token . '&email=' . urlencode($email);
 
         Mail::to($user->email)->send(new ResetPasswordMail($resetUrl, $user->display_name));
     }
