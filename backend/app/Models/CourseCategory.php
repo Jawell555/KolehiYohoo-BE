@@ -20,6 +20,17 @@ class CourseCategory extends Model
         'description',
     ];
 
+    protected static function booted(): void
+    {
+        static::saved(function () {
+            \Illuminate\Support\Facades\Cache::forget('catalog_course_categories');
+        });
+
+        static::deleted(function () {
+            \Illuminate\Support\Facades\Cache::forget('catalog_course_categories');
+        });
+    }
+
     public function courses()
     {
         return $this->hasMany(Course::class, 'category_id', 'category_id');

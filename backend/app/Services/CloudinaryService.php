@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Services;
 
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 
@@ -42,6 +43,214 @@ class CloudinaryService
     }
 
     /**
+     * Store a sensitive verification/appeal document privately in Cloudinary when configured,
+     * falling back to the local private disk when Cloudinary credentials are absent.
+     */
+    public function storePrivateDocument(UploadedFile $file, string $localDirectory, string $cloudinaryFolder): string
+    {
+        if (! $this->isConfigured()) {
+            return (string) $file->store($localDirectory, 'local');
+        }
+
+        $uploaded = $this->uploadPrivateDocument($file, $cloudinaryFolder);
+
+        return $uploaded['storage_path'];
+    }
+
+    /**
+     * Upload a PDF or image document to Cloudinary as a private asset.
+     *
+     * @return array{storage_path: string, public_id: string, resource_type: string, format: string}
+     */
+    public function uploadPrivateDocument(UploadedFile $file, string $folder): array
+    {
+        if (! $this->isConfigured()) {
+            throw new \RuntimeException('Cloudinary credentials are not configured.');
+        }
+
+        $isPdf = strtolower($file->getClientOriginalExtension()) === 'pdf'
+            || $file->getMimeType() === 'application/pdf';
+        $resourceType = $isPdf ? 'raw' : 'image';
+        $timestamp = time();
+
+        $paramsToSign = [
+            'folder' => $folder,
+            'timestamp' => $timestamp,
+            'type' => 'private',
+        ];
+        $signature = $this->signParams($paramsToSign);
+
+        $contents = file_get_contents($file->getRealPath());
+        if ($contents === false) {
+            throw new \RuntimeException('Unable to read uploaded document.');
+        }
+
+        $filename = $file->getClientOriginalName() ?: ($isPdf ? 'document.pdf' : 'document');
+
+        $response = Http::timeout(30)
+            ->attach('file', $contents, $filename)
+            ->post("https://api.cloudinary.com/v1_1/{$this->cloudName}/{$resourceType}/upload", [
+                'api_key' => $this->apiKey,
+                'folder' => $folder,
+                'timestamp' => $timestamp,
+                'type' => 'private',
+                'signature' => $signature,
+            ]);
+
+        if (! $response->successful()) {
+            Log::error('Cloudinary private document upload failed', [
+                'status' => $response->status(),
+                'body' => $response->body(),
+                'folder' => $folder,
+                'resource_type' => $resourceType,
+            ]);
+
+            throw new \RuntimeException('Failed to upload document to Cloudinary.');
+        }
+
+        $publicId = (string) $response->json('public_id');
+        $format = (string) ($response->json('format') ?? '');
+        if ($publicId === '') {
+            throw new \RuntimeException('Cloudinary upload did not return a public_id.');
+        }
+
+        $storagePath = $resourceType !== 'raw' && $format !== ''
+            ? "cloudinary:{$resourceType}:{$publicId}:{$format}"
+            : "cloudinary:{$resourceType}:{$publicId}";
+
+        return [
+            'storage_path' => $storagePath,
+            'public_id' => $publicId,
+            'resource_type' => $resourceType,
+            'format' => $format,
+        ];
+    }
+
+    /**
+     * Download a private Cloudinary document via a short-lived signed API download request.
+     *
+     * @return array{body: string, content_type: string}|null
+     */
+    public function downloadPrivateDocument(string $storagePath): ?array
+    {
+        if (! $this->isConfigured() || ! str_starts_with($storagePath, 'cloudinary:')) {
+            return null;
+        }
+
+        [, $resourceType, $publicId, $format] = array_pad(explode(':', $storagePath, 4), 4, '');
+        if ($resourceType === '' || $publicId === '') {
+            return null;
+        }
+
+        $timestamp = time();
+        $paramsToSign = [
+            'public_id' => $publicId,
+            'timestamp' => $timestamp,
+            'type' => 'private',
+        ];
+        if ($resourceType !== 'raw' && $format !== '') {
+            $paramsToSign['format'] = $format;
+        }
+
+        $query = array_merge($paramsToSign, [
+            'api_key' => $this->apiKey,
+            'signature' => $this->signParams($paramsToSign),
+        ]);
+
+        try {
+            $response = Http::timeout(30)
+                ->get("https://api.cloudinary.com/v1_1/{$this->cloudName}/{$resourceType}/download", $query);
+
+            if (! $response->successful()) {
+                Log::warning('Cloudinary private document download failed', [
+                    'status' => $response->status(),
+                    'body' => $response->body(),
+                    'storage_path' => $storagePath,
+                ]);
+
+                return null;
+            }
+
+            $contentType = $response->header('Content-Type')
+                ?: ($resourceType === 'raw' ? 'application/pdf' : 'application/octet-stream');
+
+            return [
+                'body' => $response->body(),
+                'content_type' => $contentType,
+            ];
+        } catch (\Throwable $e) {
+            Log::error('Cloudinary private document download error: '.$e->getMessage(), [
+                'storage_path' => $storagePath,
+            ]);
+
+            return null;
+        }
+    }
+
+    /**
+     * Delete a private Cloudinary document referenced by its storage path.
+     */
+    public function deletePrivateDocument(string $storagePath): bool
+    {
+        if (! $this->isConfigured() || ! str_starts_with($storagePath, 'cloudinary:')) {
+            return false;
+        }
+
+        [, $resourceType, $publicId] = array_pad(explode(':', $storagePath, 4), 4, '');
+        if ($resourceType === '' || $publicId === '') {
+            return false;
+        }
+
+        try {
+            $response = Http::withBasicAuth((string) $this->apiKey, (string) $this->apiSecret)
+                ->timeout(15)
+                ->post("https://api.cloudinary.com/v1_1/{$this->cloudName}/{$resourceType}/destroy", [
+                    'public_id' => $publicId,
+                    'type' => 'private',
+                    'invalidate' => true,
+                ]);
+
+            if (! $response->successful()) {
+                Log::warning('Cloudinary deletePrivateDocument failed', [
+                    'status' => $response->status(),
+                    'body' => $response->body(),
+                    'storage_path' => $storagePath,
+                ]);
+
+                return false;
+            }
+
+            $result = $response->json('result');
+
+            return $result === 'ok' || $result === 'not found';
+        } catch (\Throwable $e) {
+            Log::error('Cloudinary deletePrivateDocument error: '.$e->getMessage(), [
+                'storage_path' => $storagePath,
+            ]);
+
+            return false;
+        }
+    }
+
+    /**
+     * Generate a Cloudinary API signature for the given parameter map.
+     *
+     * @param  array<string, scalar>  $params
+     */
+    private function signParams(array $params): string
+    {
+        $filtered = array_filter($params, static fn ($value) => $value !== null && $value !== '');
+        ksort($filtered);
+
+        $pairs = [];
+        foreach ($filtered as $key => $value) {
+            $pairs[] = "{$key}={$value}";
+        }
+
+        return sha1(implode('&', $pairs).(string) $this->apiSecret);
+    }
+
+    /**
      * Mark an uploaded asset as confirmed by removing the temporary upload tag.
      */
     public function confirmAsset(string $publicId): bool
@@ -63,7 +272,7 @@ class CloudinaryService
         try {
             $response = Http::withBasicAuth((string) $this->apiKey, (string) $this->apiSecret)
                 ->timeout(15)
-                ->post("https://api.cloudinary.com/v1_1/{$this->cloudName}/tags", [
+                ->post("https://api.cloudinary.com/v1_1/{$this->cloudName}/image/tags", [
                     'tag' => $tag,
                     'public_ids' => array_values($publicIds),
                     'command' => 'remove',

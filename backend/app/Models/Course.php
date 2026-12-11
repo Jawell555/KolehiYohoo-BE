@@ -28,6 +28,19 @@ class Course extends Model
         ];
     }
 
+    protected static function booted(): void
+    {
+        static::saved(function () {
+            \Illuminate\Support\Facades\Cache::forget('catalog_courses_all');
+            \Illuminate\Support\Facades\Cache::forget('catalog_courses_active');
+        });
+
+        static::deleted(function () {
+            \Illuminate\Support\Facades\Cache::forget('catalog_courses_all');
+            \Illuminate\Support\Facades\Cache::forget('catalog_courses_active');
+        });
+    }
+
     /**
      * Universities offering this course (via the course_offerings pivot table).
      */
@@ -50,6 +63,11 @@ class Course extends Model
      */
     public function getCodeAttribute(): ?string
     {
+        $universityAcronym = $this->pivot?->acronym;
+        if (is_string($universityAcronym) && trim($universityAcronym) !== '') {
+            return trim($universityAcronym);
+        }
+
         if (preg_match('/\(([^()]+)\)\s*$/u', (string) $this->course_name, $m)) {
             return trim($m[1]);
         }

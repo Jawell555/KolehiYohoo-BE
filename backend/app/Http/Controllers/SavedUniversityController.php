@@ -12,6 +12,8 @@ use Illuminate\Support\Facades\DB;
 
 class SavedUniversityController extends Controller
 {
+    private const MAX_SAVED_UNIVERSITIES = 5;
+
     /**
      * List the authenticated student's saved universities.
      */
@@ -27,6 +29,7 @@ class SavedUniversityController extends Controller
             ->pluck('university_id');
 
         $universities = University::where('is_approved', true)
+            ->with(['institution:institution_id,institution_name'])
             ->withCount('courses')
             ->whereIn('university_id', $ids)
             ->orderBy('name')
@@ -49,12 +52,34 @@ class SavedUniversityController extends Controller
             return response()->json(['message' => 'University not found'], 404);
         }
 
-        DB::table('saved_universities')->insertOrIgnore([
-            'student_id' => $student->student_id,
-            'university_id' => $id,
-        ]);
+        return DB::transaction(function () use ($student, $id) {
+            DB::table('students')->where('student_id', $student->student_id)->lockForUpdate()->first();
 
-        return response()->json(['message' => 'School saved', 'university_id' => $id], 201);
+            $alreadySaved = DB::table('saved_universities')
+                ->where('student_id', $student->student_id)
+                ->where('university_id', $id)
+                ->exists();
+
+            if (! $alreadySaved) {
+                $savedCount = DB::table('saved_universities')
+                    ->where('student_id', $student->student_id)
+                    ->count();
+
+                if ($savedCount >= self::MAX_SAVED_UNIVERSITIES) {
+                    return response()->json([
+                        'message' => 'You can save a maximum of '.self::MAX_SAVED_UNIVERSITIES.' universities.',
+                        'max_limit' => self::MAX_SAVED_UNIVERSITIES,
+                    ], 422);
+                }
+
+                DB::table('saved_universities')->insert([
+                    'student_id' => $student->student_id,
+                    'university_id' => $id,
+                ]);
+            }
+
+            return response()->json(['message' => 'School saved', 'university_id' => $id], 201);
+        });
     }
 
     /**

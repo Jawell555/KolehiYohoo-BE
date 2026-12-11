@@ -35,6 +35,7 @@ class RegisterInstitutionRequest extends FormRequest
             'proof_document' => ['nullable', 'file', 'mimes:pdf,png,jpg,jpeg', 'max:10240'],
             'proof_file' => ['nullable', 'file', 'mimes:pdf,png,jpg,jpeg', 'max:10240'],
             'file' => ['nullable', 'file', 'mimes:pdf,png,jpg,jpeg', 'max:10240'],
+            'terms' => ['sometimes', 'accepted'],
         ];
     }
 

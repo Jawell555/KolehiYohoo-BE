@@ -25,6 +25,13 @@ class CourseResource extends JsonResource
                 ? new CourseCategoryResource($this->category)
                 : null,
             'university_count' => $this->when(isset($this->universities_count), (int) $this->universities_count),
+            'universities' => $this->whenLoaded(
+                'universities',
+                fn () => $this->universities->map(fn ($university) => [
+                    'id' => $university->university_id,
+                    'name' => $university->name,
+                ])->values(),
+            ),
         ];
     }
 }
