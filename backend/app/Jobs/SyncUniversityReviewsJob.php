@@ -19,15 +19,19 @@ class SyncUniversityReviewsJob implements ShouldBeUnique, ShouldQueue
     use Dispatchable, InteractsWithQueue, Queueable, SerializesModels;
 
     /**
-     * Timeout must stay well below queue retry_after (90s) to avoid reservation collisions.
+     * Timeout must not exceed queue retry_after (90s) to prevent duplicate worker reservation collisions.
      */
-    public int $timeout = 60;
+    public int $timeout = 85;
 
+    /**
+     * Allow 1 delayed retry when Groq hits a per-minute rate limit.
+     */
     public int $tries = 2;
 
-    public int $backoff = 10;
-
-    public int $uniqueFor = 300;
+    /**
+     * Seconds before the per-university unique lock expires.
+     */
+    public int $uniqueFor = 1800;
 
     public function __construct(public readonly int $universityId) {}
 
@@ -39,24 +43,23 @@ class SyncUniversityReviewsJob implements ShouldBeUnique, ShouldQueue
     public function handle(RedditReviewService $service): void
     {
         $university = University::where('is_approved', true)->find($this->universityId);
-
         if (! $university) {
             return;
         }
 
         try {
             $saved = $service->syncUniversityReviews($university);
-            Log::info("Async review sync finished for {$university->name}: ".count($saved).' new reviews saved.');
+            Log::info("Queued review sync complete for {$university->name}: ".count($saved).' new review(s).');
         } catch (\Throwable $e) {
-            Log::error("Async review sync failed for {$university->name}: ".$e->getMessage());
-
-            if (str_contains($e->getMessage(), '429') || str_contains($e->getMessage(), 'limit')) {
-                $this->fail($e);
+            $msg = $e->getMessage();
+            if ($this->attempts() < $this->tries && str_contains(strtolower($msg), 'groq') && str_contains($msg, '429')) {
+                Log::warning("Groq rate limit hit for {$university->name}; re-queueing in 65 seconds.");
+                $this->release(65);
 
                 return;
             }
 
-            throw $e;
+            Log::error("Queued review sync failed for {$university->name}: {$msg}");
         }
     }
 }
