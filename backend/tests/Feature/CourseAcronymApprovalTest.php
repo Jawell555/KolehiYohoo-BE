@@ -8,8 +8,6 @@ use App\Models\Course;
 use App\Models\Institution;
 use App\Models\University;
 use App\Models\User;
-use Illuminate\Database\Schema\Blueprint;
-use Illuminate\Support\Facades\Schema;
 use Tests\TestCase;
 
 class CourseAcronymApprovalTest extends TestCase
@@ -27,14 +25,6 @@ class CourseAcronymApprovalTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
-
-        if (! Schema::hasTable('requirements')) {
-            Schema::create('requirements', function (Blueprint $table) {
-                $table->id('req_id');
-                $table->unsignedBigInteger('university_id');
-                $table->unsignedBigInteger('req_type_id');
-            });
-        }
 
         $this->adminUser = User::create([
             'email' => 'admin_acronym_'.uniqid().'@kolehiyoohoo.test',
