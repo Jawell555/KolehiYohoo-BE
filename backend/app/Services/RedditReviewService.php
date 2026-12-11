@@ -32,6 +32,7 @@ class RedditReviewService
         'youtube.com',
         'reddit.com',
         'edukasyon.ph',
+        'eduopinions.com',
         'finduniversity.ph',
         'medium.com',
         'wordpress.com',
@@ -277,18 +278,19 @@ class RedditReviewService
         }
 
         $compiledSnippets = [];
-        $validUrls = [];
+        $validUrlMap = [];
         $urlDateMap = [];
         foreach (array_slice($discussions, 0, self::TAVILY_MAX_RESULTS) as $index => $item) {
             $title = mb_substr(trim((string) ($item['title'] ?? '')), 0, self::TITLE_MAX_CHARS);
             $content = mb_substr(trim(preg_replace('/\s+/', ' ', (string) ($item['content'] ?? ''))), 0, self::SNIPPET_MAX_CHARS);
             $url = trim((string) ($item['url'] ?? ''));
+            $normalizedUrl = $this->normalizeUrl($url);
             $pubDate = trim((string) ($item['published_date'] ?? $item['publishedDate'] ?? ''));
 
-            if ($url !== '') {
-                $validUrls[] = $url;
+            if ($normalizedUrl !== '') {
+                $validUrlMap[$normalizedUrl] = $url;
                 if ($pubDate !== '') {
-                    $urlDateMap[$url] = $pubDate;
+                    $urlDateMap[$normalizedUrl] = $pubDate;
                 }
             }
 
@@ -386,7 +388,10 @@ EOT;
                 'body' => $response->body(),
             ]);
 
-            return [];
+            $detail = (string) ($response->json('error.message') ?? $response->json('error') ?? '');
+            $suffix = $detail !== '' ? ": {$detail}" : '';
+
+            throw new \RuntimeException("Groq sentiment analysis failed (HTTP {$response->status()}){$suffix}");
         }
 
         $json = $response->json();
@@ -398,20 +403,24 @@ EOT;
         // Filter: strictly require non-empty title/content and valid source_url from the Tavily search
         $verifiedReviews = [];
         foreach ($extracted as $rev) {
-            $url = (string) ($rev['source_url'] ?? '');
+            $rawUrl = trim((string) ($rev['source_url'] ?? ''));
+            $normalizedUrl = $this->normalizeUrl($rawUrl);
             $title = trim((string) ($rev['title'] ?? ''));
             $body = trim((string) ($rev['content'] ?? ''));
 
-            if ($title === '' || $body === '' || ! in_array($url, $validUrls, true)) {
+            if ($title === '' || $body === '' || ! isset($validUrlMap[$normalizedUrl])) {
                 continue;
             }
 
+            $canonicalUrl = $validUrlMap[$normalizedUrl];
+            $rev['source_url'] = $canonicalUrl;
+
             // Fallback to urlDateMap or estimate from Reddit URL if posted_at was not returned
             if (empty($rev['posted_at'])) {
-                if (isset($urlDateMap[$url])) {
-                    $rev['posted_at'] = $urlDateMap[$url];
+                if (isset($urlDateMap[$normalizedUrl])) {
+                    $rev['posted_at'] = $urlDateMap[$normalizedUrl];
                 } else {
-                    $estimated = $this->estimateDateFromRedditUrl($url);
+                    $estimated = $this->estimateDateFromRedditUrl($canonicalUrl);
                     if ($estimated) {
                         $rev['posted_at'] = $estimated->toDateString();
                     }
@@ -427,7 +436,7 @@ EOT;
                 'finish_reason' => $finishReason,
                 'json_error' => json_last_error_msg(),
                 'extracted_count' => count($extracted),
-                'sample_urls' => array_slice($validUrls, 0, 5),
+                'sample_urls' => array_slice(array_values($validUrlMap), 0, 5),
             ]);
         }
 
@@ -550,25 +559,25 @@ EOT;
         }
 
         // PRUNING RULE:
-        // Delete only old Reddit reviews (>1 year old AND 0 votes)
+        // Delete only old aggregated reviews (>1 year old AND 0 votes); never touch student-submitted platform reviews
         Review::where('university_id', $university->university_id)
-            ->where('source', 'reddit')
+            ->where('source', '!=', 'platform')
             ->whereNotIn('review_id', $retainedIds)
             ->delete();
 
         // INSERTION RULE:
-        // Add new reviews while avoiding duplicate titles or duplicate thread URLs
+        // Add new reviews while avoiding duplicate titles or duplicate source URLs
         $createdReviews = [];
         foreach ($newReviewsData as $item) {
-            $title = (string) ($item['title'] ?? 'Campus Review');
-            $sourceUrl = ! empty($item['source_url']) ? (string) $item['source_url'] : null;
+            $title = mb_substr(trim((string) ($item['title'] ?? 'Campus Review')), 0, 255);
+            $sourceUrl = ! empty($item['source_url']) ? trim((string) $item['source_url']) : null;
 
-            if (in_array(strtolower(trim($title)), $existingTitles, true)) {
+            if (in_array(strtolower($title), $existingTitles, true)) {
                 continue; // Skip duplicate title
             }
 
             if ($sourceUrl && in_array($sourceUrl, $existingUrls, true)) {
-                continue; // Skip duplicate Reddit thread URL
+                continue; // Skip duplicate source URL
             }
 
             $sentiment = in_array(strtolower((string) ($item['sentiment'] ?? '')), ['positive', 'constructive'], true)
@@ -577,8 +586,10 @@ EOT;
 
             $tags = is_array($item['tags'] ?? null) ? $item['tags'] : ['Campus Life'];
             $program = ! empty($item['academic_program']) && $item['academic_program'] !== 'General / Campus-wide'
-                ? (string) $item['academic_program']
+                ? mb_substr(trim((string) $item['academic_program']), 0, 120)
                 : null;
+            $authorRole = mb_substr(trim((string) ($item['author_role'] ?? 'Anonymous Student')), 0, 50) ?: 'Anonymous Student';
+            $yearLevel = ! empty($item['year_level']) ? mb_substr(trim((string) $item['year_level']), 0, 50) : null;
 
             $postDate = null;
             if (! empty($item['posted_at'])) {
@@ -597,18 +608,19 @@ EOT;
             }
 
             $reviewTimestamp = $postDate ?? $now;
+            $sourceType = $this->resolveSourceType($sourceUrl);
 
             $created = Review::create([
                 'university_id' => $university->university_id,
                 'title' => $title,
                 'content' => (string) ($item['content'] ?? ''),
                 'sentiment' => $sentiment,
-                'author_role' => (string) ($item['author_role'] ?? 'Anonymous Student'),
+                'author_role' => $authorRole,
                 'academic_program' => $program,
-                'year_level' => ! empty($item['year_level']) ? (string) $item['year_level'] : null,
+                'year_level' => $yearLevel,
                 'tags' => array_values($tags),
                 'helpful_count' => 0,
-                'source' => 'reddit',
+                'source' => $sourceType,
                 'source_url' => $sourceUrl,
                 'is_approved' => true,
                 'created_at' => $reviewTimestamp,
@@ -616,22 +628,22 @@ EOT;
             ]);
 
             $createdReviews[] = $created;
-            $existingTitles[] = strtolower(trim($title));
+            $existingTitles[] = strtolower($title);
             if ($sourceUrl) {
                 $existingUrls[] = $sourceUrl;
             }
         }
 
         // ENFORCE MAXIMUM REVIEWS CAP (default 5):
-        // Retain the top reviews prioritizing community votes, then newest timestamps
-        $allRedditReviews = Review::where('university_id', $university->university_id)
-            ->where('source', 'reddit')
+        // Retain the top aggregated reviews prioritizing community votes, then newest timestamps
+        $allSyncedReviews = Review::where('university_id', $university->university_id)
+            ->where('source', '!=', 'platform')
             ->orderByDesc('helpful_count')
             ->orderByDesc('created_at')
             ->get();
 
-        if ($allRedditReviews->count() > $maxNewReviews) {
-            $excessIds = $allRedditReviews->slice($maxNewReviews)->pluck('review_id')->all();
+        if ($allSyncedReviews->count() > $maxNewReviews) {
+            $excessIds = $allSyncedReviews->slice($maxNewReviews)->pluck('review_id')->all();
             Review::whereIn('review_id', $excessIds)->delete();
         }
 
@@ -643,5 +655,27 @@ EOT;
         }
 
         return $createdReviews;
+    }
+
+    /**
+     * Normalize a URL for resilient comparison across search results and LLM output.
+     */
+    private function normalizeUrl(string $url): string
+    {
+        return rtrim(trim($url), '/');
+    }
+
+    /**
+     * Classify aggregated review source as 'reddit' for Reddit URLs or 'web' for other public sources.
+     */
+    private function resolveSourceType(?string $sourceUrl): string
+    {
+        if (! $sourceUrl) {
+            return 'web';
+        }
+
+        $host = strtolower((string) parse_url($sourceUrl, PHP_URL_HOST));
+
+        return $host === 'reddit.com' || str_ends_with($host, '.reddit.com') ? 'reddit' : 'web';
     }
 }

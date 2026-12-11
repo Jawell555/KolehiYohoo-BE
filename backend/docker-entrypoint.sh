@@ -6,8 +6,8 @@ php artisan config:cache
 php artisan route:cache
 php artisan view:cache
 
-# Ensure storage and cache directories/log file are writable by www-data
-mkdir -p storage/logs
+# Ensure log and cache directories are owned by www-data before starting Apache & workers
+mkdir -p storage/logs storage/framework/cache/data storage/framework/sessions storage/framework/views
 touch storage/logs/laravel.log
 chown -R www-data:www-data storage bootstrap/cache
 chmod -R 775 storage bootstrap/cache
@@ -17,7 +17,7 @@ PORT="${PORT:-80}"
 sed -i "s/Listen [0-9]*/Listen $PORT/" /etc/apache2/ports.conf
 sed -i "s/<VirtualHost \*:[0-9]*>/<VirtualHost \*:$PORT>/" /etc/apache2/sites-available/*.conf
 
-# Run the queue worker and scheduler as www-data so log files stay writable by Apache
+# Run queue and scheduler workers as www-data so log/cache files stay writable by Apache
 su -s /bin/sh www-data -c "php artisan queue:work --tries=3 --sleep=3 --timeout=90" &
 su -s /bin/sh www-data -c "php artisan schedule:work" &
 
