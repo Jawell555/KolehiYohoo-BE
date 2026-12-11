@@ -10,9 +10,64 @@ use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Str;
 
 class RedditReviewService
 {
+    private const TAVILY_MAX_RESULTS = 8;
+
+    private const TITLE_MAX_CHARS = 160;
+
+    private const SNIPPET_MAX_CHARS = 480;
+
+    private const GROQ_MAX_TOKENS = 2500;
+
+    /**
+     * Discussion, Q&A, video review, and education domains that host student experiences.
+     *
+     * @var array<int, string>
+     */
+    private const DISCUSSION_DOMAINS = [
+        'quora.com',
+        'youtube.com',
+        'reddit.com',
+        'edukasyon.ph',
+        'finduniversity.ph',
+        'medium.com',
+        'wordpress.com',
+        'blogspot.com',
+    ];
+
+    /**
+     * Domains and URL paths that rarely contain student-authored campus reviews.
+     *
+     * @var array<int, string>
+     */
+    private const EXCLUDED_URL_FRAGMENTS = [
+        '.gov.ph',
+        '.edu.ph',
+        'wikipedia.org',
+        'scribd.com',
+        'studocu.com',
+        'coursehero.com',
+        'linkedin.com',
+        'jobstreet.',
+        'indeed.com',
+        'kalibrr.com',
+        'rappler.com',
+        'gmanetwork.com',
+        'inquirer.net',
+        'abs-cbn.com',
+        'philstar.com',
+        'mb.com.ph',
+        'tribunephl',
+        'studentportal.ph',
+        'phonlinehelp.com',
+        'findglocal.com',
+        '/login',
+        '/enroll',
+    ];
+
     private string $tavilyApiKey;
 
     private string $groqApiKey;
@@ -66,14 +121,14 @@ class RedditReviewService
             $terms[] = $cleanName;
         }
 
-        // Format into quoted terms and include ASCII unaccented variants
+        // Format into quoted terms and include clean ASCII unaccented variants (ñ -> n)
         $quotedTerms = [];
         foreach ($terms as $t) {
             $t = trim($t);
             if ($t !== '') {
                 $quotedTerms[] = '"'.$t.'"';
-                $ascii = iconv('UTF-8', 'ASCII//TRANSLIT', $t);
-                if ($ascii && $ascii !== $t) {
+                $ascii = Str::ascii($t);
+                if ($ascii !== '' && $ascii !== $t) {
                     $quotedTerms[] = '"'.$ascii.'"';
                 }
             }
@@ -82,31 +137,55 @@ class RedditReviewService
         $uniqueTerms = array_values(array_unique($quotedTerms));
         $termsQuery = implode(' OR ', $uniqueTerms);
 
-        return "site:reddit.com ({$termsQuery}) (Philippines OR Laguna OR Cavite OR Biñan OR Carmona OR college OR student OR prof OR campus)";
+        return "({$termsQuery}) (review OR experience OR \"what is it like\" OR \"pros and cons\" OR campus life)";
     }
 
     /**
-     * Search Tavily for public Reddit discussions about a university.
+     * Filter out non-review URLs and stub snippets before sending payloads to Groq.
      *
-     * @return array<int, array<string, mixed>>
+     * @param  array<string, mixed>  $item
      */
-    public function fetchRedditDiscussions(string $universityName, ?string $abbreviation = null): array
+    private function isRelevantStudentDiscussion(array $item): bool
     {
-        if ($this->tavilyApiKey === '') {
-            throw new \RuntimeException('Tavily API key is not configured.');
+        $url = strtolower(trim((string) ($item['url'] ?? '')));
+        $content = trim((string) ($item['content'] ?? ''));
+
+        if ($url === '' || mb_strlen($content) < 40) {
+            return false;
         }
 
-        $query = $this->buildSearchQuery($universityName, $abbreviation);
+        foreach (self::EXCLUDED_URL_FRAGMENTS as $fragment) {
+            if (str_contains($url, $fragment)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * Execute a single Tavily search (basic depth, capped results) and pre-filter results.
+     *
+     * @param  array<int, string>  $includeDomains
+     * @return array<int, array<string, mixed>>
+     */
+    private function runTavilySearch(string $query, string $universityName, array $includeDomains = []): array
+    {
+        $payload = [
+            'api_key' => $this->tavilyApiKey,
+            'query' => $query,
+            'search_depth' => 'basic',
+            'include_answer' => false,
+            'max_results' => self::TAVILY_MAX_RESULTS,
+        ];
+
+        if (! empty($includeDomains)) {
+            $payload['include_domains'] = $includeDomains;
+        }
 
         $response = Http::withHeaders([
             'Content-Type' => 'application/json',
-        ])->timeout(20)->post('https://api.tavily.com/search', [
-            'api_key' => $this->tavilyApiKey,
-            'query' => $query,
-            'search_depth' => 'advanced',
-            'include_answer' => false,
-            'max_results' => 8,
-        ]);
+        ])->timeout(20)->post('https://api.tavily.com/search', $payload);
 
         if ($response->status() === 429) {
             throw new \RuntimeException('Tavily monthly search limit reached (HTTP 429). Review sync paused until next cycle.');
@@ -118,18 +197,61 @@ class RedditReviewService
                 'body' => $response->body(),
             ]);
 
-            return [];
+            $detail = (string) ($response->json('detail.error') ?? $response->json('detail') ?? $response->json('error') ?? '');
+            $suffix = $detail !== '' ? ": {$detail}" : '';
+
+            throw new \RuntimeException("Tavily search failed (HTTP {$response->status()}){$suffix}");
         }
 
-        $results = (array) ($response->json('results') ?? []);
+        $results = array_slice((array) ($response->json('results') ?? []), 0, self::TAVILY_MAX_RESULTS);
+        $filtered = array_values(array_filter($results, fn (array $item): bool => $this->isRelevantStudentDiscussion($item)));
 
-        // Filter results: ensure only genuine Reddit discussion comment threads are kept
-        return array_values(array_filter($results, function (array $item): bool {
-            $url = (string) ($item['url'] ?? '');
+        if (empty($filtered)) {
+            Log::info("Tavily returned 0 usable student discussions for query on {$universityName}", [
+                'query' => $query,
+                'include_domains' => $includeDomains,
+                'raw_count' => count($results),
+            ]);
+        }
 
-            return (str_starts_with($url, 'https://www.reddit.com/r/') || str_starts_with($url, 'https://reddit.com/r/'))
-                && str_contains($url, '/comments/');
-        }));
+        return $filtered;
+    }
+
+    /**
+     * Search Tavily for public student reviews and discussions about a university.
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    public function fetchRedditDiscussions(string $universityName, ?string $abbreviation = null): array
+    {
+        if ($this->tavilyApiKey === '') {
+            throw new \RuntimeException('Tavily API key is not configured.');
+        }
+
+        $primaryQuery = $this->buildSearchQuery($universityName, $abbreviation);
+        $discussions = $this->runTavilySearch($primaryQuery, $universityName, self::DISCUSSION_DOMAINS);
+
+        if (! empty($discussions)) {
+            return $discussions;
+        }
+
+        // Single simpler open-web fallback query (caps total Tavily cost at <= 2 basic searches per university)
+        $cleanAbbr = $abbreviation
+            ? trim(Str::ascii(str_replace(['–', '—', '-', '.'], ' ', $abbreviation)))
+            : '';
+        $cleanName = preg_replace(
+            '/\s+/',
+            ' ',
+            trim(Str::ascii(str_replace(['–', '—', '-', '.', '’', '\'', 'Campus'], ' ', $universityName))),
+        );
+        $fallbackTarget = $cleanAbbr !== '' ? $cleanAbbr : ($cleanName ?: $universityName);
+        $fallbackQuery = trim("{$fallbackTarget} honest review student life campus pros cons");
+
+        if ($fallbackQuery !== '' && $fallbackQuery !== $primaryQuery) {
+            return $this->runTavilySearch($fallbackQuery, $universityName);
+        }
+
+        return [];
     }
 
     /**
@@ -157,9 +279,9 @@ class RedditReviewService
         $compiledSnippets = [];
         $validUrls = [];
         $urlDateMap = [];
-        foreach ($discussions as $index => $item) {
-            $title = trim((string) ($item['title'] ?? ''));
-            $content = trim((string) ($item['content'] ?? ''));
+        foreach (array_slice($discussions, 0, self::TAVILY_MAX_RESULTS) as $index => $item) {
+            $title = mb_substr(trim((string) ($item['title'] ?? '')), 0, self::TITLE_MAX_CHARS);
+            $content = mb_substr(trim(preg_replace('/\s+/', ' ', (string) ($item['content'] ?? ''))), 0, self::SNIPPET_MAX_CHARS);
             $url = trim((string) ($item['url'] ?? ''));
             $pubDate = trim((string) ($item['published_date'] ?? $item['publishedDate'] ?? ''));
 
@@ -177,36 +299,35 @@ class RedditReviewService
         $rawDiscussions = implode("\n\n---\n\n", $compiledSnippets);
 
         $systemPrompt = <<<'EOT'
-You are a factual, strict Reddit review extractor for KolehiYohoo, a Philippine university guide platform.
-Your objective: Convert authentic student forum posts into structured, verifiable campus reviews.
+You are a factual, strict student review extractor for KolehiYohoo, a Philippine university guide platform.
+Your objective: Convert authentic public student discussions, reviews, forum posts, or vlogs into structured, verifiable campus reviews.
 
 CRITICAL INTEGRITY RULES:
-1. CAMPUS SPECIFICITY: Only summarize discussions that are genuinely about the specified Philippine university campus.
-   - Discard discussions about completely different universities, foreign colleges (e.g. American or Canadian universities), or unrelated topics.
-2. 1-to-1 FAITHFUL SUMMARY: Each review MUST be a direct, faithful summary of what the author in THAT specific [POST #] actually shared.
-   - Summarize the exact topic discussed (e.g. if the post discusses campus dress code, registration lines, dorm life, or professor grading, summarize THAT topic).
-   - NEVER invent or hallucinate praise, complaints, or courses that were not mentioned in the post snippet.
-   - If a post is just asking a question (e.g. "when is the entrance exam?") or has no substantive feedback, SKIP IT. Do not produce a review for it.
+1. CAMPUS SPECIFICITY: Only summarize discussions that are genuinely about the specified Philippine university (or its main/sister campus when applicable).
+   - Discard completely unrelated universities, foreign colleges, or unrelated news.
+2. 1-to-1 FAITHFUL SUMMARY: Each review MUST summarize the actual campus experience, student life, pros/cons, academics, facilities, or community insights shared in THAT specific [POST #] (including YouTube vlogs, Quora answers, blogs, and education reviews).
+   - NEVER invent or hallucinate praise, complaints, or courses that were not mentioned in the snippet.
+   - Only skip a snippet if it has zero opinion/feedback (e.g., an isolated class suspension notice or login portal page).
 3. SOURCE URL MATCHING:
    - "source_url" MUST be the exact URL of the post you summarized.
    - NEVER attach an unrelated URL or guess a link.
 4. COURSE IDENTIFICATION:
-   - If the student explicitly named their degree/course (e.g. "BS Computer Science", "BSIT", "Nursing", "Psychology"), set "academic_program" to that course.
+   - If a degree/course is explicitly named (e.g. "BS Computer Science", "BSIT", "Nursing", "Psychology"), set "academic_program" to that course.
    - If no course is stated or the feedback is campus-wide, set "academic_program": null. Do NOT assume or guess a course.
-5. AUTHOR ROLE: Set to "Anonymous Student" or "Anonymous Alumnus". Never include Reddit usernames or handles.
+5. AUTHOR ROLE: Set to "Anonymous Student" or "Anonymous Alumnus". Never include personal usernames or handles.
 6. SENTIMENT: Classify strictly as "positive" or "constructive".
 7. TAGS: Choose 2-3 accurate tags from ["Academics", "Faculty", "Facilities", "Campus Life", "Administration", "Workload", "Organizations", "Enrollment", "Commute", "Dorm & Living"].
-8. POST DATE: Extract or preserve the discussion's post date into "posted_at" in YYYY-MM-DD or ISO 8601 format (e.g. "2024-03-15"). If Published Date is in the snippet header, use it; if text mentions relative time (e.g. 'posted 1 year ago'), approximate the date; otherwise null.
+8. POST DATE: Extract or preserve the discussion's post date into "posted_at" in YYYY-MM-DD or ISO 8601 format (e.g. "2024-03-15"). If Published Date is in the snippet header, use it; otherwise null.
 9. Return JSON ONLY with key "reviews".
 EOT;
 
         $userPrompt = <<<EOT
-Here are recent public student forum discussions regarding {$universityName}:
+Here are public student discussions and reviews regarding {$universityName}:
 
 {$rawDiscussions}
 
-Analyze the discussions and extract up to {$maxReviews} authentic, distinct student reviews.
-Each review must faithfully represent the points made in its corresponding post URL.
+Analyze the sources and extract up to {$maxReviews} authentic, distinct student reviews.
+Each review must faithfully represent the points made in its corresponding source URL.
 
 Respond ONLY with valid JSON in this structure:
 {
@@ -219,7 +340,7 @@ Respond ONLY with valid JSON in this structure:
       "academic_program": null,
       "year_level": null,
       "tags": ["Academics", "Faculty"],
-      "source_url": "https://www.reddit.com/r/...",
+      "source_url": "https://...",
       "posted_at": "2024-03-15"
     }
   ]
@@ -235,6 +356,7 @@ EOT;
                     ['role' => 'user', 'content' => $userPrompt],
                 ],
                 'temperature' => 0.2,
+                'max_tokens' => self::GROQ_MAX_TOKENS,
                 'response_format' => ['type' => 'json_object'],
             ]);
 
@@ -249,6 +371,7 @@ EOT;
                         ['role' => 'user', 'content' => $userPrompt],
                     ],
                     'temperature' => 0.2,
+                    'max_tokens' => self::GROQ_MAX_TOKENS,
                     'response_format' => ['type' => 'json_object'],
                 ]);
         }
@@ -267,9 +390,10 @@ EOT;
         }
 
         $json = $response->json();
+        $finishReason = (string) ($json['choices'][0]['finish_reason'] ?? '');
         $content = $json['choices'][0]['message']['content'] ?? '{}';
         $decoded = json_decode($content, true);
-        $extracted = (array) ($decoded['reviews'] ?? []);
+        $extracted = is_array($decoded) ? (array) ($decoded['reviews'] ?? []) : [];
 
         // Filter: strictly require non-empty title/content and valid source_url from the Tavily search
         $verifiedReviews = [];
@@ -295,6 +419,16 @@ EOT;
             }
 
             $verifiedReviews[] = $rev;
+        }
+
+        if (empty($verifiedReviews)) {
+            Log::info("Groq returned 0 verified reviews for {$universityName}", [
+                'discussions_count' => count($discussions),
+                'finish_reason' => $finishReason,
+                'json_error' => json_last_error_msg(),
+                'extracted_count' => count($extracted),
+                'sample_urls' => array_slice($validUrls, 0, 5),
+            ]);
         }
 
         return $verifiedReviews;
@@ -499,6 +633,13 @@ EOT;
         if ($allRedditReviews->count() > $maxNewReviews) {
             $excessIds = $allRedditReviews->slice($maxNewReviews)->pluck('review_id')->all();
             Review::whereIn('review_id', $excessIds)->delete();
+        }
+
+        if (empty($createdReviews)) {
+            Log::info("Review sync inserted 0 new rows for {$university->name}", [
+                'groq_reviews_count' => count($newReviewsData),
+                'existing_reviews_count' => $existingReviews->count(),
+            ]);
         }
 
         return $createdReviews;
