@@ -51,7 +51,7 @@ class SyncRedditReviews extends Command
             try {
                 $saved = $service->syncUniversityReviews($u);
                 $this->info(' -> Saved '.count($saved).' reviews.');
-                sleep(2); // Rate limit buffer
+                sleep(15); // Stay within Groq free-tier 8K TPM during bulk CLI runs
             } catch (\Throwable $e) {
                 $this->error(" -> Failed for {$u->name}: ".$e->getMessage());
             }
