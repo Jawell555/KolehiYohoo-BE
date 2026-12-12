@@ -18,6 +18,11 @@ class SyncAllReviewsJob implements ShouldBeUnique, ShouldQueue
     use Dispatchable, InteractsWithQueue, Queueable, SerializesModels;
 
     /**
+     * Pacing interval (seconds) between per-university jobs to stay within Groq's 8K TPM limit.
+     */
+    private const STAGGER_SECONDS = 15;
+
+    /**
      * Fan-out job only enqueues per-university jobs, finishing well under retry_after (90s).
      */
     public int $timeout = 60;
@@ -29,16 +34,19 @@ class SyncAllReviewsJob implements ShouldBeUnique, ShouldQueue
 
     public function handle(): void
     {
-        $universityIds = University::where('is_approved', true)
+        $dispatched = 0;
+
+        University::where('is_approved', true)
+            ->select('university_id')
             ->orderBy('university_id')
-            ->pluck('university_id')
-            ->values();
+            ->chunkById(100, function ($universities) use (&$dispatched): void {
+                foreach ($universities as $university) {
+                    SyncUniversityReviewsJob::dispatch((int) $university->university_id)
+                        ->delay(now()->addSeconds($dispatched * self::STAGGER_SECONDS));
+                    $dispatched++;
+                }
+            }, 'university_id');
 
-        foreach ($universityIds as $index => $universityId) {
-            SyncUniversityReviewsJob::dispatch((int) $universityId)
-                ->delay(now()->addSeconds($index * 2));
-        }
-
-        Log::info("Async review sync queued {$universityIds->count()} per-university jobs.");
+        Log::info("Async review sync queued {$dispatched} per-university jobs spaced ".self::STAGGER_SECONDS.'s apart.');
     }
 }
